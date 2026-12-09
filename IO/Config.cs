@@ -57,6 +57,19 @@ public class Config
         : "/var/lib/scpsl-ops";
     public string OpsCliPath = string.Empty;
 
+    // Child health watchdog: readiness after every launch, the plugin quarantine / safe-mode
+    // ladder, steady UDP checks and the alert command.
+    public bool ChildHealthWatchdogEnabled = true;
+    public bool PrelaunchLoaderCheckEnabled = true;
+    public int ChildHealthStartupGraceSeconds = 180;
+    public int ChildHealthCheckIntervalSeconds = 60;
+    public int ChildHealthFailureThreshold = 2;
+    public int ChildHealthMaxRelaunches = 2;
+    public int ChildHealthRelaunchWindowMinutes = 30;
+    public int ChildHealthAlertRepeatMinutes = 30;
+    public string ChildHealthAlertCommand = string.Empty;
+    public string ChildHealthAlertArgs = string.Empty;
+
     public string SerializeConfig()
     {
         var sb = new StringBuilder();
@@ -174,6 +187,36 @@ public class Config
 
         sb.Append("recent_activity_window_minutes: ");
         sb.AppendLine(RecentActivityWindowMinutes.ToString());
+
+        sb.Append("child_health_watchdog_enabled: ");
+        sb.AppendLine(ChildHealthWatchdogEnabled.ToString().ToLowerInvariant());
+
+        sb.Append("prelaunch_loader_check_enabled: ");
+        sb.AppendLine(PrelaunchLoaderCheckEnabled.ToString().ToLowerInvariant());
+
+        sb.Append("child_health_startup_grace_seconds: ");
+        sb.AppendLine(ChildHealthStartupGraceSeconds.ToString());
+
+        sb.Append("child_health_check_interval_seconds: ");
+        sb.AppendLine(ChildHealthCheckIntervalSeconds.ToString());
+
+        sb.Append("child_health_failure_threshold: ");
+        sb.AppendLine(ChildHealthFailureThreshold.ToString());
+
+        sb.Append("child_health_max_relaunches: ");
+        sb.AppendLine(ChildHealthMaxRelaunches.ToString());
+
+        sb.Append("child_health_relaunch_window_minutes: ");
+        sb.AppendLine(ChildHealthRelaunchWindowMinutes.ToString());
+
+        sb.Append("child_health_alert_repeat_minutes: ");
+        sb.AppendLine(ChildHealthAlertRepeatMinutes.ToString());
+
+        sb.Append("child_health_alert_command: ");
+        sb.AppendLine(ChildHealthAlertCommand);
+
+        sb.Append("child_health_alert_args: ");
+        sb.AppendLine(ChildHealthAlertArgs);
 
         return sb.ToString();
     }
@@ -362,6 +405,46 @@ public class Config
                         b = 0;
                     cfg.RecentActivityWindowMinutes = b;
                     break;
+
+                case "child_health_watchdog_enabled" when bool.TryParse(sp[1], out var b):
+                    cfg.ChildHealthWatchdogEnabled = b;
+                    break;
+
+                case "prelaunch_loader_check_enabled" when bool.TryParse(sp[1], out var b):
+                    cfg.PrelaunchLoaderCheckEnabled = b;
+                    break;
+
+                case "child_health_startup_grace_seconds" when int.TryParse(sp[1], out var b):
+                    cfg.ChildHealthStartupGraceSeconds = Math.Max(30, b);
+                    break;
+
+                case "child_health_check_interval_seconds" when int.TryParse(sp[1], out var b):
+                    cfg.ChildHealthCheckIntervalSeconds = Math.Max(10, b);
+                    break;
+
+                case "child_health_failure_threshold" when int.TryParse(sp[1], out var b):
+                    cfg.ChildHealthFailureThreshold = Math.Max(1, b);
+                    break;
+
+                case "child_health_max_relaunches" when int.TryParse(sp[1], out var b):
+                    cfg.ChildHealthMaxRelaunches = Math.Max(0, b);
+                    break;
+
+                case "child_health_relaunch_window_minutes" when int.TryParse(sp[1], out var b):
+                    cfg.ChildHealthRelaunchWindowMinutes = Math.Max(1, b);
+                    break;
+
+                case "child_health_alert_repeat_minutes" when int.TryParse(sp[1], out var b):
+                    cfg.ChildHealthAlertRepeatMinutes = Math.Max(1, b);
+                    break;
+
+                case "child_health_alert_command":
+                    cfg.ChildHealthAlertCommand = sp[1].Trim();
+                    break;
+
+                case "child_health_alert_args":
+                    cfg.ChildHealthAlertArgs = sp[1].Trim();
+                    break;
             }
 
             if (!cfg.EnableLaLogs || cfg.LaLogsExpirationDays == 0)
@@ -463,6 +546,16 @@ public class Config
             sb.AppendLine(" players).");
         }
         else sb.AppendLine("- Auto restart-when-empty is DISABLED.");
+
+        sb.AppendLine(ChildHealthWatchdogEnabled
+            ? $"- Child health watchdog is ENABLED ({ChildHealthStartupGraceSeconds}s startup grace, UDP check every {ChildHealthCheckIntervalSeconds}s, unhealthy after {ChildHealthFailureThreshold} failures, at most {ChildHealthMaxRelaunches} bounded relaunches per {ChildHealthRelaunchWindowMinutes} min)."
+            : "- Child health watchdog is DISABLED.");
+        sb.AppendLine(PrelaunchLoaderCheckEnabled
+            ? "- Prelaunch LabAPI loader access check is ENABLED."
+            : "- Prelaunch LabAPI loader access check is DISABLED.");
+        sb.AppendLine(string.IsNullOrWhiteSpace(ChildHealthAlertCommand)
+            ? "- Health alert command is not configured."
+            : $"- Health alert command: {ChildHealthAlertCommand} {ChildHealthAlertArgs}".TrimEnd());
 
         return sb.ToString();
     }
