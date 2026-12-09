@@ -253,9 +253,13 @@ public sealed class ChildHealthMonitorTests : IDisposable
         Launch(monitor);
         Feed(monitor, "[LoaderGuard] ACTIVE 1.0.0");
         monitor.OnLaunchFailed("not ready", childExited: false);
+        monitor.BeginChild(1235, monitor.PlanLaunch(false));
+        Assert.True(monitor.Snapshot().Launch.SafeMode);
 
         Assert.True(monitor.ClearQuarantine("cleared by an operator (health clear)"));
         Assert.False(monitor.ClearQuarantine("again"));
+        // The running child keeps its safe mode until it is relaunched, and says so.
+        Assert.Contains("safe mode: running without plugins (cleared; the next launch tries the full plugin set)", monitor.Snapshot().Reasons);
         var plan = monitor.PlanLaunch(false);
         Assert.Empty(plan.Skip);
         Assert.False(plan.SafeMode);

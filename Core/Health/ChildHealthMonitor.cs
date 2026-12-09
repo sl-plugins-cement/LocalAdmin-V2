@@ -930,10 +930,12 @@ internal sealed class ChildHealthMonitor
             unhealthy.Add("watchdog relaunch bound spent; holding");
 
         var degraded = new List<string>();
+        // _qReason is null once the quarantine is cleared while this launch still runs under it.
+        const string clearedNote = "cleared; the next launch tries the full plugin set";
         if (_launch.SafeMode)
-            degraded.Add($"safe mode: running without plugins ({_qReason ?? "operator or earlier failure"})");
+            degraded.Add($"safe mode: running without plugins ({_qReason ?? clearedNote})");
         else if (_launch.Skip.Count > 0)
-            degraded.Add($"quarantined plugins: {string.Join(", ", _launch.Skip)} ({_qReason ?? "earlier failure"})");
+            degraded.Add($"quarantined plugins: {string.Join(", ", _launch.Skip)} ({_qReason ?? clearedNote})");
         if (QuarantineActiveCore && !_launch.SafeMode && _launch.Skip.Count == 0 && !_launch.ActivationOwned)
         {
             degraded.Add(_qSafeMode
