@@ -15,6 +15,7 @@ using System.Threading.Tasks;
 using LocalAdmin.V2.Commands.PluginManager;
 using LocalAdmin.V2.Core.CommandChannel;
 using LocalAdmin.V2.Core.Activation;
+using LocalAdmin.V2.Core.Health;
 using LocalAdmin.V2.Core.Policy;
 using LocalAdmin.V2.IO.Logging;
 using LocalAdmin.V2.PluginsManager;
@@ -31,7 +32,7 @@ namespace LocalAdmin.V2.Core;
     * Blue - normal SCPSL log
 */
 
-public sealed class LocalAdmin : IDisposable, Policy.IRestartHost, IActivationHost
+public sealed class LocalAdmin : IDisposable, Policy.IRestartHost, IActivationHost, IChildHealthHost
 {
     public const string VersionString = "2.5.18";
     private const ushort DefaultPort = 7777;
@@ -72,6 +73,11 @@ public sealed class LocalAdmin : IDisposable, Policy.IRestartHost, IActivationHo
     private CancellationTokenSource? _policyCts;
     private ActivationCoordinator? _activation;
     private string? _activationInitializationError;
+
+    // Child health watchdog: per-session loop over the process-wide monitor.
+    private CancellationTokenSource? _healthCts;
+    private bool _launchActivationOwned;
+    internal static ChildHealthMonitor ChildHealth => ChildHealthMonitor.Shared;
 
     // The single pending one-shot restart intent. Static so it survives an in-process session
     // restart (Program.cs creates a fresh LocalAdmin per session); the manager is re-armed each
@@ -577,6 +583,7 @@ public sealed class LocalAdmin : IDisposable, Policy.IRestartHost, IActivationHo
             }
 
             ConfigureManagedActivation();
+            ConfigureChildHealth();
             RegisterCommands();
             SetupReader();
 
@@ -602,6 +609,11 @@ public sealed class LocalAdmin : IDisposable, Policy.IRestartHost, IActivationHo
             {
                 activationResume = new ActivationResumeResult(true, _activationInitializationError, null);
             }
+
+            // A launch that applies or verifies a managed activation belongs to scpsl-ops: the
+            // health watchdog neither verifies it nor passes loader guard variables to it.
+            _launchActivationOwned = _activation != null && activationResume?.Record?.State is
+                ActivationStates.Activating or ActivationStates.Verifying or ActivationStates.RollingBack;
 
             StartRestartWhenEmptyPolicy();
 
@@ -1021,12 +1033,15 @@ public sealed class LocalAdmin : IDisposable, Policy.IRestartHost, IActivationHo
                 RedirectStandardError = true
             };
 
+            var launchPlan = PrepareChildLaunch(serverApplication.WorkingDirectory, startInfo);
+
             _gameProcess = Process.Start(startInfo);
 
             _processId = _gameProcess!.Id;
             SetTerminalTitle();
 
             ConsoleUtil.WriteLine("Game process started with PID: " + _processId, ConsoleColor.DarkGreen);
+            StartChildHealthWatchdog(_processId, launchPlan);
 
             _gameProcess!.OutputDataReceived += (_, args) =>
             {
@@ -1069,6 +1084,11 @@ public sealed class LocalAdmin : IDisposable, Policy.IRestartHost, IActivationHo
 
                 if (_processClosing)
                     return;
+
+                // An unplanned exit before readiness is a failed launch for the escalation ladder;
+                // the crash handling below relaunches with whatever it decided.
+                if (ExitAction == ShutdownAction.Crash)
+                    ChildHealth.OnLaunchFailed("the game process exited before it became ready", childExited: true, _processId);
 
                 try
                 {
@@ -1158,6 +1178,7 @@ public sealed class LocalAdmin : IDisposable, Policy.IRestartHost, IActivationHo
         CommandService.RegisterCommand(new PluginManagerCommand());
         CommandService.RegisterCommand(new LaCfgCommand());
         CommandService.RegisterCommand(new ExitCommand());
+        CommandService.RegisterCommand(new HealthCommand(ChildHealth));
         if (_activation != null)
             CommandService.RegisterCommand(new OpsCommand(_activation));
     }
@@ -1202,6 +1223,8 @@ public sealed class LocalAdmin : IDisposable, Policy.IRestartHost, IActivationHo
             // Stop this session's restart-when-empty watchdog so it cannot act on the next
             // session (which resets the static _exit flag back to false).
             try { _policyCts?.Cancel(); }
+            catch { /* ignore */ }
+            try { _healthCts?.Cancel(); }
             catch { /* ignore */ }
             RestartIntents.StopForSessionEnd();
             _activation?.StopForSessionEnd();
@@ -1615,6 +1638,8 @@ public sealed class LocalAdmin : IDisposable, Policy.IRestartHost, IActivationHo
         {
             // tracker must never break console output
         }
+
+        ChildHealth.ObserveConsoleLine(strippedLine);
     }
 
     bool IActivationHost.EnsureNativeRestartNextRoundArmed()
@@ -1723,6 +1748,144 @@ public sealed class LocalAdmin : IDisposable, Policy.IRestartHost, IActivationHo
         }
     }
 
+    private void ConfigureChildHealth()
+    {
+        try
+        {
+            var config = Configuration!;
+            IAlertHookRunner? alerts = null;
+            if (!string.IsNullOrWhiteSpace(config.ChildHealthAlertCommand))
+            {
+                try
+                {
+                    alerts = new AlertHookRunner(config.ChildHealthAlertCommand, AlertHookRunner.SplitArguments(config.ChildHealthAlertArgs));
+                }
+                catch (ArgumentException ex)
+                {
+                    ConsoleUtil.WriteLine($"[Health] Alert command disabled: {ex.Message}", ConsoleColor.Red);
+                }
+            }
+
+            ChildHealth.Configure(ChildHealthOptions.FromConfig(config, _restartsLimit), ResolveHealthStatePath(), alerts, GamePort, config.OpsLane);
+        }
+        catch (Exception ex)
+        {
+            ConsoleUtil.WriteLine($"[Health] Could not configure the child health watchdog: {ex.Message}", ConsoleColor.Yellow);
+        }
+    }
+
+    /// <summary>
+    /// health.json sits beside activation.json for a managed lane, otherwise in this port's
+    /// LocalAdmin config directory.
+    /// </summary>
+    private string ResolveHealthStatePath()
+    {
+        if (_activation != null)
+            return Path.Combine(Path.GetDirectoryName(_activation.Store.RecordPath)!, "health.json");
+        return Path.Combine(PathManager.GameUserDataRoot, "config", GamePort.ToString(CultureInfo.InvariantCulture), "localadmin_health.json");
+    }
+
+    /// <summary>
+    /// Runs the operator's prelaunch command, then the prelaunch loader check (bounded wait,
+    /// detection only), and applies the launch plan (quarantine / safe mode environment variables)
+    /// to the child's start info. Never throws.
+    /// </summary>
+    private ChildLaunchPlan PrepareChildLaunch(string gameWorkingDirectory, ProcessStartInfo startInfo)
+    {
+        try
+        {
+            var command = Configuration == null ? null : PrelaunchCommand.FromConfig(Configuration, GamePort);
+            return new ChildLaunchPreparer(ChildHealth, command)
+                .Prepare(gameWorkingDirectory, GamePort, _launchActivationOwned, startInfo);
+        }
+        catch (Exception ex)
+        {
+            ConsoleUtil.WriteLine($"[Health] Prelaunch preparation failed: {ex.Message}", ConsoleColor.Yellow);
+            return new ChildLaunchPlan(_launchActivationOwned, Array.Empty<string>(), false);
+        }
+    }
+
+    private void StartChildHealthWatchdog(int? pid, ChildLaunchPlan plan)
+    {
+        try
+        {
+            ChildHealth.BeginChild(pid, plan);
+            try { _healthCts?.Cancel(); }
+            catch { /* ignore */ }
+            _healthCts?.Dispose();
+            _healthCts = new CancellationTokenSource();
+            var token = _healthCts.Token;
+            var watchdog = new ChildHealthWatchdog(this, ChildHealth);
+            _ = Task.Run(() => watchdog.RunAsync(token), token);
+        }
+        catch (Exception ex)
+        {
+            ConsoleUtil.WriteLine($"[Health] Could not start the child health watchdog: {ex.Message}", ConsoleColor.Yellow);
+        }
+    }
+
+    bool IChildHealthHost.GameProcessRunning
+    {
+        get
+        {
+            try { return _gameProcess is { HasExited: false }; }
+            catch { return false; }
+        }
+    }
+
+    bool IChildHealthHost.GameConsoleConnected => Server is { Connected: true };
+
+    bool? IChildHealthHost.IsGameUdpPortBound(out string? unavailableReason) => IsGameUdpPortBound(out unavailableReason);
+
+    Task<PlayerProbeResult> IChildHealthHost.ProbePlayersQuietAsync(TimeSpan timeout, CancellationToken cancellationToken) =>
+        ProbePlayersQuietAsync(timeout, cancellationToken);
+
+    bool IChildHealthHost.ManagedActivationOwnsVerification()
+    {
+        if (_activation == null)
+            return false;
+        try
+        {
+            return _activation.GetStatusAsync().GetAwaiter().GetResult()?.State is
+                ActivationStates.Activating or ActivationStates.Verifying or ActivationStates.RollingBack;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Kills and relaunches the child for the health watchdog. Unlike the forced scheduled restart
+    /// it never commits a pending managed activation, and it defers to any exit already claimed.
+    /// The relaunch is a restart, so it does not count against the crash-restart cap.
+    /// </summary>
+    bool IChildHealthHost.RequestWatchdogRelaunch(string reason)
+    {
+        lock (this)
+        {
+            if (_processClosing || _exit || DisableExitActionSignals)
+                return false;
+            DisableExitActionSignals = true;
+            ExitAction = ShutdownAction.Restart;
+        }
+
+        ConsoleUtil.WriteLine($"[Health] Watchdog relaunching the game child: {reason}", ConsoleColor.Red);
+        Exit(0, restart: true);
+        return true;
+    }
+
+    bool IChildHealthHost.RequestGracefulRestart(string reason) => TryScheduleGracefulRestart(reason);
+
+    bool IChildHealthHost.ArmRestartAtRoundEnd(string reason)
+    {
+        var server = Server;
+        if (server is not { Connected: true } || !_nativeRnr.EnsureArmed(server.WriteLine))
+            return false;
+        ConsoleUtil.WriteLine($"[Health] Armed the native restart at the next round end ({reason}).", ConsoleColor.Cyan);
+        return true;
+    }
+
     internal void HandleHeartbeat()
     {
         switch (CurrentHeartbeatStatus)
@@ -1750,12 +1913,15 @@ public sealed class LocalAdmin : IDisposable, Policy.IRestartHost, IActivationHo
     {
         async void HeartbeatMonitoringMethod()
         {
+            // Like the reader, a monitor can miss the static _exit pulse of a restart and outlive
+            // its session; the instance-scoped _processClosing pins it to this session so it never
+            // counts the next child's startup as a lost heartbeat.
             {
                 ushort i = 0;
 
                 while (CurrentHeartbeatStatus == HeartbeatStatus.AwaitingFirstHeartbeat)
                 {
-                    if (_exit)
+                    if (_exit || _processClosing)
                         return;
 
                     switch (i)
@@ -1780,7 +1946,7 @@ public sealed class LocalAdmin : IDisposable, Policy.IRestartHost, IActivationHo
                 }
             }
 
-            while (!_exit)
+            while (!_exit && !_processClosing)
             {
                 switch (CurrentHeartbeatStatus)
                 {
@@ -1806,6 +1972,7 @@ public sealed class LocalAdmin : IDisposable, Policy.IRestartHost, IActivationHo
                         {
                             ConsoleUtil.WriteLine("Game server has probably crashed. Restarting the server...", ConsoleColor.Red);
                             HeartbeatStopwatch.Reset();
+                            ChildHealth.OnLaunchFailed("the game stopped sending heartbeats before it became ready", childExited: true, _processId);
 
                             ClaimHeartbeatRestart();
                             return;

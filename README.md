@@ -288,6 +288,165 @@ UUID. Responses are one compact JSON line prefixed with `@@SCPSL_OPS_V1@@`, so a
 unrelated console output. Operators should use `scpsl-ops`; the raw `ops` command is an integration
 surface, not a second user interface.
 
+## Child health watchdog
+
+A game child can be alive, connected and sending heartbeats while it is not serving: when LabAPI's
+plugin loader throws during `ServerStatic.Awake`, the game stays in its menu scene, never binds its
+UDP port and answers every console command with "You must join a server to execute this command."
+The child health watchdog catches that and prefers running without the failing plugins (or without
+any plugins) over downtime. It never moves, renames, deletes or edits a game or plugin file.
+
+### Readiness after every launch
+
+After every launch (initial start, crash relaunch, round-restart relaunch, watchdog relaunch) the
+watchdog waits up to `child_health_startup_grace_seconds` for the game to be ready: the UDP game port
+bound and a correlated reply to a quiet `players` probe. A player list, including `List of players
+(0):`, is healthy; "You must join a server" is a game that is not running a match. An unreadable UDP
+listener table is not evidence, as in managed activation readiness. A launch that applies or verifies
+a managed activation (`activating`, `verifying` or `rolling-back`) belongs to scpsl-ops: the
+watchdog does not verify it, does not escalate it and passes it no loader guard variables.
+
+### Escalation ladder
+
+A non-activation launch that does not become ready (the readiness deadline passes, the child exits,
+or its heartbeat stops before readiness) climbs this ladder. Each step fires the alert hook and is
+recorded in the health file.
+
+1. **Quarantine.** Relaunch with the plugins the failed launch implicates skipped. Plugins are
+   implicated by `[LoaderGuard] PLUGIN-FAILED` markers, LabAPI's `Couldn't load the plugin inside
+   '<path>'` and `Couldn't enable the plugin` lines (attributed to the plugin the guard announced
+   with `ENABLING`), and, for a hang or crash, the last `ENABLING` plugin that never reported success
+   or failure. A failure that blames no plugin skips this step.
+2. **Safe mode.** If nothing could be blamed, or the quarantined launch is still not ready, relaunch
+   with no plugins and no dependencies (vanilla).
+3. **Not a plugin problem.** If vanilla also fails, LocalAdmin leaves safe mode (keeping any
+   quarantined plugins), alerts, and applies the bounded relaunch policy: at most
+   `child_health_max_relaunches` watchdog relaunches per `child_health_relaunch_window_minutes`,
+   always below the `--restartsLimit` crash-restart cap. After that it keeps the game as it is,
+   keeps LocalAdmin up and re-alerts every `child_health_alert_repeat_minutes`.
+
+If the failed launch showed no `[LoaderGuard] ACTIVE` marker, the installed `LabApi.dll` does not
+carry the loader guard and cannot honour a quarantine, so LocalAdmin goes straight to step 3 and the
+alert says the loader guard is missing. Quarantine and safe-mode relaunches do not spend the bounded
+relaunch budget; the ladder bounds them. When the child exits or loses its heartbeat, the step only
+shapes the next launch, which LocalAdmin's crash handling starts as usual.
+
+When the loader guard reports `FATAL` on a server that is otherwise ready, it has already fallen back
+to running without (some) plugins. If the launch implicates plugins, LocalAdmin quarantines them and
+relaunches to bring the other plugins back: immediately (native `rnr` + `restart`) with no players
+online, otherwise by arming the native restart at the next round end. If nothing is implicated the
+server stays `degraded` and the alert hook fires.
+
+The decision reaches the game through environment variables that the patched loader reads.
+LocalAdmin owns both: values inherited from LocalAdmin's own environment are never passed on.
+
+| Variable | Value |
+| --- | --- |
+| `SL_LOADERGUARD_SKIP` | `;`-separated plugin DLL file names, case-insensitive, for example `ScpTiers.dll;SCP294.dll` |
+| `SL_LOADERGUARD_SAFE_MODE` | `1`: load no dependencies and no plugins |
+
+A quarantine or safe mode is stored in the health file and survives relaunches and LocalAdmin
+restarts until one of these happens; the next launch then tries the full plugin set under the same
+ladder:
+
+- the fingerprint (relative path, size and modification time of every file) of the LabAPI plugin and
+  dependency trees changes, for example because an operator replaced the broken plugin;
+- a managed activation starts;
+- an operator runs `health clear`.
+
+### Loader guard markers
+
+The watchdog reads these markers from the game console. The token `[LoaderGuard]` appears inside the
+LabAPI log message, after LabAPI's own prefixes.
+
+| Marker | Effect |
+| --- | --- |
+| `ACTIVE <guardVersion>` | Recorded for the current child (`loader_guard.active_seen`). Missing is informational until a launch fails. |
+| `SKIPPED-DIR <path> (<ExceptionType>: <message>)` | Warning and alert; the other plugins still load. |
+| `DUPLICATE <assemblyName> <skippedPath> kept <keptPath>` | Warning and alert. |
+| `FATAL <message>` | `degraded: running without plugins` and alert; never a relaunch by itself (see above). |
+| `ENABLING <fileName> <path>` | Attribution for a hang or crash in that plugin's enable. |
+| `PLUGIN-FAILED <fileName> <path> <load\|instantiate\|enable> (<ExceptionType>: <message>)` | Attribution; a warning on a ready server (the guard already unloaded the plugin). |
+| `QUARANTINED <fileName> <path>` / `SAFE-MODE` | Confirms the guard honoured the variables (`loader_guard.quarantined_seen`, `safe_mode_seen`). |
+
+### Steady state
+
+Past readiness, the watchdog checks the UDP game port every `child_health_check_interval_seconds`.
+`child_health_failure_threshold` consecutive unbound checks make the child `unhealthy`; it is then
+relaunched under the bounded relaunch policy above. Checks pause while a restart is in progress or
+a managed activation is verifying. A child that is not confirmed ready (a managed activation just
+finished verifying it, or the watchdog is holding a launch that failed) gets the full readiness
+probe on each check instead; a bound UDP port alone never makes it ready.
+
+### Prelaunch command and loader access check
+
+Right before every game child spawn, including activation launches, LocalAdmin runs:
+
+1. `prelaunch_command` with `prelaunch_command_args`, when configured. The command must be an
+   absolute path and runs without a shell; `$port` in the arguments becomes the game port. It gets a
+   hard 10 second timeout. Its stdout and stderr go to the LocalAdmin log. A non-zero exit or a
+   timeout is logged and recorded in health (`prelaunch_command`) but never blocks the launch. On a
+   Linux host this can repair ownership right before LabAPI loads, for example
+   `prelaunch_command: /usr/bin/sudo` with
+   `prelaunch_command_args: -n /usr/local/sbin/scpsl-labapi-owner-fix $port`.
+2. The loader access check (`prelaunch_loader_check_enabled`), so it sees the repaired state. It walks
+   the directories LabAPI reads for this port, as the LocalAdmin user: the plugin and dependency
+   paths from `LabAPI/LabApi-<port>.yml` (`plugin_paths` / `dependency_paths`, default `global` and
+   `$port`) and `LabAPI/configs/<port>`. The LabAPI folder is `AppData/SCP Secret Laboratory/LabAPI`
+   under the game directory when its `hoster_policy.txt` sets `gamedir_for_configs: true`, otherwise
+   under the user's application data folder (`XDG_CONFIG_HOME`, else `~/.config`, on Linux).
+   LabAPI's loader ignores the game's `-appdatapath` argument, so the check does too. It reports
+   directories that cannot be listed, DLLs that cannot be read, and DLLs in a subdirectory of a
+   plugin root (LabAPI loads every `*.dll` below the root, so a `backup/` copy loads twice). It only
+   detects: missing directories are fine, and it waits at most 500 ms before the launch goes ahead
+   (a slower walk reports when it finishes). The same walk computes the quarantine fingerprint.
+
+### Health file and command
+
+The current health is written atomically to `health.json` beside `activation.json` for a managed
+lane, otherwise to `config/<port>/localadmin_health.json` in the LocalAdmin config directory. It
+holds the status (`starting`, `healthy`, `warning`, `degraded`, `unhealthy`, or `disabled`), the
+reasons, timestamps, the child PID, what the child was launched with, the loader guard markers seen,
+the prelaunch results, the quarantine (plugins, safe mode, why, fingerprint, history) and the
+watchdog relaunch counts.
+
+```bash
+./LocalAdmin ctl 7777 localadmin health         # health.status
+./LocalAdmin ctl 7777 localadmin health clear   # health.clear: the next launch tries all plugins
+```
+
+Both answer with one typed line, `@@SCPSL_OPS_TYPED_V1@@{"operation":"health.status","subject":"<ops_lane>","ok":true,"value":{...},"error":null}`,
+where `value` is the health file's content. `health clear` leaves the running game alone.
+
+### Alert hook
+
+`child_health_alert_command` (absolute path, no shell) with `child_health_alert_args` runs on each
+health event with the event JSON on stdin: `event` (for example `ladder-quarantine`,
+`ladder-safe-mode`, `ladder-not-plugin`, `loader-guard-missing`, `loader-guard-fatal`,
+`fatal-recovery`, `quarantine-cleared`, `unhealthy-relaunch`, `unhealthy-holding`, `still-unhealthy`,
+`prelaunch-findings`, `status-changed`, `recovered`), `message`, `previous_status`, `status`, `host`,
+`occurred_at`, `suppressed_since_last` and the full `health` snapshot. Each run has a 10 second hard
+timeout; failures are logged. Alerts run one at a time, the same finding repeats at most every
+`child_health_alert_repeat_minutes`, and at most 10 alerts go out per 10 minutes. There are no
+built-in integrations.
+
+### Configuration
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `child_health_watchdog_enabled` | `true` | Readiness, ladder, steady checks and quarantine. |
+| `prelaunch_loader_check_enabled` | `true` | Report loader access problems before each launch. |
+| `child_health_startup_grace_seconds` | `180` | Time a launch has to become ready (minimum 30). |
+| `child_health_check_interval_seconds` | `60` | Steady-state UDP check interval (minimum 10). |
+| `child_health_failure_threshold` | `2` | Consecutive failed steady checks that make the child unhealthy. |
+| `child_health_max_relaunches` | `2` | Bounded relaunches per window; capped below `--restartsLimit`. |
+| `child_health_relaunch_window_minutes` | `30` | Window for the relaunch bound. |
+| `child_health_alert_repeat_minutes` | `30` | Repeat interval for the same finding and for holding reminders. |
+| `child_health_alert_command` | empty | Alert command; empty disables alerts. |
+| `child_health_alert_args` | empty | Its arguments (double quotes group). |
+| `prelaunch_command` | empty | Command run before every game spawn; empty disables it. |
+| `prelaunch_command_args` | empty | Its arguments; `$port` becomes the game port. |
+
 ## Build and publish
 
 Windows x64:
