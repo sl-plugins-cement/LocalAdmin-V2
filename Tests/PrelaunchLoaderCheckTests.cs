@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using LocalAdmin.V2.Core.Health;
 using Xunit;
 
@@ -184,10 +185,10 @@ public sealed class PrelaunchLoaderCheckTests : IDisposable
     }
 
     [Fact]
-    public void Launch_Wait_Never_Throws_For_A_Bad_Working_Directory()
+    public async Task Launch_Wait_Never_Throws_For_A_Bad_Working_Directory()
     {
         var task = PrelaunchLoaderCheck.StartForLaunch("\0invalid", 7841, out _);
-        Assert.NotNull(task.Result);
+        Assert.NotNull(await task);
     }
 
     public void Dispose()
