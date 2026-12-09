@@ -83,6 +83,8 @@ internal sealed class ActivationCoordinator
 
     internal ActivationRecordStore Store => _store;
 
+    internal bool IsVerificationActive => Volatile.Read(ref _verificationRunning) != 0;
+
     // A candidate the tooling could not verify keeps running and is verified again on this
     // schedule, each attempt with a fresh readiness deadline.
     internal TimeSpan VerificationRetryInterval { get; init; } = TimeSpan.FromSeconds(60);

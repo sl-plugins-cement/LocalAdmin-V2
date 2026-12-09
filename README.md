@@ -288,6 +288,32 @@ UUID. Responses are one compact JSON line prefixed with `@@SCPSL_OPS_V1@@`, so a
 unrelated console output. Operators should use `scpsl-ops`; the raw `ops` command is an integration
 surface, not a second user interface.
 
+## Child readiness watchdog and prelaunch loader check
+
+Before launching each game child, LocalAdmin runs a fast loader-access check across the configured `LabAPI` plugin, dependency, and config directories as the service account:
+
+- Reports inaccessible directories/DLLs that would abort LabAPI plugin discovery and flags nested `*.dll` files under plugin subdirectories.
+- If `prelaunch_permission_helper` is set to an absolute path (for example `/usr/local/sbin/scpsl-normalize-perms`), LocalAdmin invokes it once (via `sudo -n` when non-root on Linux) and re-scans before starting the game.
+- Reports findings loudly without blocking game launch.
+
+After each child starts (including unmanaged DEV and settled `verified` lanes), a state-independent readiness watchdog verifies console connectivity, heartbeat (when enabled), a bound game UDP listener, and a quiet `players` probe (yielding to `ActivationCoordinator` while a managed activation is verifying or rolling back). After startup readiness passes, it monitors steady-state UDP availability and triggers bounded recovery restarts (`child_readiness_max_restarts`, default `2`, `0` for alert-only) or holds on unhealed permission faults, optionally invoking `health_alert_command`.
+
+```text
+prelaunch_loader_check_enabled: true
+prelaunch_permission_helper: /usr/local/sbin/scpsl-normalize-perms
+child_readiness_watchdog_enabled: true
+child_readiness_timeout_seconds: 180
+child_readiness_max_restarts: 2
+child_steady_udp_grace_seconds: 30
+health_alert_command:
+```
+
+Query the live state quietly over the command channel:
+
+```bash
+./LocalAdmin ctl 7777 localadmin health
+```
+
 ## Build and publish
 
 Windows x64:
