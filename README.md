@@ -374,7 +374,9 @@ LabAPI log message, after LabAPI's own prefixes.
 Past readiness, the watchdog checks the UDP game port every `child_health_check_interval_seconds`.
 `child_health_failure_threshold` consecutive unbound checks make the child `unhealthy`; it is then
 relaunched under the bounded relaunch policy above. Checks pause while a restart is in progress or
-a managed activation is verifying.
+a managed activation is verifying. A child that is not confirmed ready (a managed activation just
+finished verifying it, or the watchdog is holding a launch that failed) gets the full readiness
+probe on each check instead; a bound UDP port alone never makes it ready.
 
 ### Prelaunch command and loader access check
 
