@@ -159,6 +159,23 @@ public sealed class ChildHealthMonitorTests : IDisposable
     }
 
     [Fact]
+    public void A_Failure_Reported_For_Another_Child_Is_Ignored()
+    {
+        // A stale session's heartbeat monitor or exit handler names the child it launched, which
+        // is no longer the current one (BeginChild(1234)).
+        var monitor = NewMonitor();
+        Launch(monitor);
+        Feed(monitor, "[LoaderGuard] ACTIVE 1.0.0");
+
+        Assert.Null(monitor.OnLaunchFailed("the game stopped sending heartbeats before it became ready", childExited: true, childPid: 999));
+        Assert.Equal(ChildReadinessStates.Pending, monitor.Readiness);
+        Assert.False(monitor.QuarantineActive);
+
+        var current = monitor.OnLaunchFailed("the game stopped sending heartbeats before it became ready", childExited: true, childPid: 1234);
+        Assert.Equal(LadderAction.SafeMode, current!.Decision.Action);
+    }
+
+    [Fact]
     public void Ready_Or_Activation_Launches_Are_Not_Laddered()
     {
         var monitor = NewMonitor();

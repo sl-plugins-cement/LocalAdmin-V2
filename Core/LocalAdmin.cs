@@ -1088,7 +1088,7 @@ public sealed class LocalAdmin : IDisposable, Policy.IRestartHost, IActivationHo
                 // An unplanned exit before readiness is a failed launch for the escalation ladder;
                 // the crash handling below relaunches with whatever it decided.
                 if (ExitAction == ShutdownAction.Crash)
-                    ChildHealth.OnLaunchFailed("the game process exited before it became ready", childExited: true);
+                    ChildHealth.OnLaunchFailed("the game process exited before it became ready", childExited: true, _processId);
 
                 try
                 {
@@ -1913,12 +1913,15 @@ public sealed class LocalAdmin : IDisposable, Policy.IRestartHost, IActivationHo
     {
         async void HeartbeatMonitoringMethod()
         {
+            // Like the reader, a monitor can miss the static _exit pulse of a restart and outlive
+            // its session; the instance-scoped _processClosing pins it to this session so it never
+            // counts the next child's startup as a lost heartbeat.
             {
                 ushort i = 0;
 
                 while (CurrentHeartbeatStatus == HeartbeatStatus.AwaitingFirstHeartbeat)
                 {
-                    if (_exit)
+                    if (_exit || _processClosing)
                         return;
 
                     switch (i)
@@ -1943,7 +1946,7 @@ public sealed class LocalAdmin : IDisposable, Policy.IRestartHost, IActivationHo
                 }
             }
 
-            while (!_exit)
+            while (!_exit && !_processClosing)
             {
                 switch (CurrentHeartbeatStatus)
                 {
@@ -1969,7 +1972,7 @@ public sealed class LocalAdmin : IDisposable, Policy.IRestartHost, IActivationHo
                         {
                             ConsoleUtil.WriteLine("Game server has probably crashed. Restarting the server...", ConsoleColor.Red);
                             HeartbeatStopwatch.Reset();
-                            ChildHealth.OnLaunchFailed("the game stopped sending heartbeats before it became ready", childExited: true);
+                            ChildHealth.OnLaunchFailed("the game stopped sending heartbeats before it became ready", childExited: true, _processId);
 
                             ClaimHeartbeatRestart();
                             return;

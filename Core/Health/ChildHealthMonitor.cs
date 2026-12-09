@@ -432,13 +432,17 @@ internal sealed class ChildHealthMonitor
     /// </summary>
     /// <param name="childExited">The child is gone and LocalAdmin's crash handling relaunches it, so
     /// the decision only shapes that next launch and never spends the relaunch budget.</param>
-    internal LaunchFailureOutcome? OnLaunchFailed(string failure, bool childExited)
+    /// <param name="childPid">The child the caller saw fail. A report about any other child (a
+    /// stale session's handler outliving its restart) is ignored.</param>
+    internal LaunchFailureOutcome? OnLaunchFailed(string failure, bool childExited, int? childPid = null)
     {
         LaunchFailureOutcome? outcome = null;
         Mutate(() =>
         {
             if (!_options.WatchdogEnabled || _launch.ActivationOwned ||
                 _readiness is ChildReadinessStates.Ready or ChildReadinessStates.Failed or ChildReadinessStates.NotStarted)
+                return null;
+            if (childPid != null && _childPid != null && childPid != _childPid)
                 return null;
 
             var now = _clock();
