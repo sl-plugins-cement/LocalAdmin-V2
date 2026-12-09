@@ -125,6 +125,16 @@ public sealed class ChildHealthMonitorTests : IDisposable
             _alerts.EventNames.ToArray());
         var last = _alerts.Events.Last();
         Assert.Contains(last.GetProperty("health").GetProperty("reasons").EnumerateArray(), r => r.GetString()!.Contains("holding"));
+
+        // A bound port alone does not make the held child ready; a full readiness probe does.
+        Assert.Equal(0, monitor.RecordSteadyCheck(true, "UDP port bound"));
+        Assert.Equal(ChildReadinessStates.Failed, monitor.Readiness);
+        Assert.True(monitor.Holding);
+        Assert.Equal(ChildHealthStatuses.Unhealthy, monitor.Status);
+        monitor.MarkReady("UDP port bound; correlated players reply: 0");
+        Assert.False(monitor.Holding);
+        // Ready, and still degraded: Hangs.dll stays quarantined for the next launch.
+        Assert.Equal(ChildHealthStatuses.Degraded, monitor.Status);
     }
 
     [Fact]

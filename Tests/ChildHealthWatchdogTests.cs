@@ -18,7 +18,8 @@ public sealed class ChildHealthWatchdogTests
 
     private sealed class FakeHost : IChildHealthHost
     {
-        internal bool Running = true, Connected = true, ShuttingDown, Restarting, ActivationOwns;
+        internal bool Running = true, Connected = true, ShuttingDown, Restarting, ActivationOwns, RefuseRelaunch;
+        internal Func<bool>? ActivationOwnsWhen;
         internal bool? Udp = true;
         internal Func<bool?>? UdpWhen;
         internal Func<PlayerProbeResult>? Reply;
@@ -47,11 +48,13 @@ public sealed class ChildHealthWatchdogTests
                 : Task.FromException<PlayerProbeResult>(new TimeoutException());
         }
 
-        public bool ManagedActivationOwnsVerification() => ActivationOwns;
+        public bool ManagedActivationOwnsVerification() => ActivationOwnsWhen?.Invoke() ?? ActivationOwns;
 
         public bool RequestWatchdogRelaunch(string reason)
         {
             Relaunches.Add(reason);
+            if (RefuseRelaunch)
+                return false;
             ShuttingDown = true;
             return true;
         }
@@ -198,6 +201,51 @@ public sealed class ChildHealthWatchdogTests
         Assert.Equal(0, host.Probes);
         Assert.Empty(host.Relaunches);
         Assert.Equal(ChildReadinessStates.Activation, monitor.Readiness);
+    }
+
+    [Fact]
+    public async Task Activation_Owned_Launch_Is_Confirmed_Ready_Once_Activation_Verification_Ends()
+    {
+        var monitor = NewMonitor();
+        Begin(monitor, activationOwned: true);
+        var verifiedAt = _now + TimeSpan.FromMinutes(2);
+        var host = new FakeHost { ActivationOwnsWhen = () => _now < verifiedAt, Reply = () => Players(0) };
+
+        await RunAsync(host, monitor, TimeSpan.FromMinutes(3));
+
+        Assert.Equal(ChildReadinessStates.Ready, monitor.Readiness);
+        Assert.Equal(ChildHealthStatuses.Healthy, monitor.Status);
+        Assert.Empty(host.Relaunches);
+    }
+
+    [Fact]
+    public async Task A_Failed_Launch_Needs_A_Players_Reply_Not_Just_Udp_To_Become_Ready()
+    {
+        var monitor = NewMonitor();
+        Begin(monitor);
+        monitor.ObserveConsoleLine("[LoaderGuard] ACTIVE 1.0.0");
+        // UDP is bound but the console does not answer until minute 8; the relaunch is refused,
+        // so the watchdog keeps watching the same child after its launch failed.
+        var answersAt = _now + TimeSpan.FromMinutes(8);
+        var whileFailed = new List<string>();
+        var host = new FakeHost
+        {
+            RefuseRelaunch = true,
+            Reply = () => _now >= answersAt ? Players(0) : throw new TimeoutException()
+        };
+        host.OnProbe = () =>
+        {
+            if (monitor.Readiness == ChildReadinessStates.Failed)
+                whileFailed.Add(monitor.Status);
+        };
+
+        await RunAsync(host, monitor, TimeSpan.FromMinutes(11));
+
+        Assert.Contains("safe mode", Assert.Single(host.Relaunches));
+        // Steady checks kept probing: the bound port alone did not make the failed launch ready.
+        Assert.True(whileFailed.Count >= 3);
+        Assert.All(whileFailed, status => Assert.Equal(ChildHealthStatuses.Unhealthy, status));
+        Assert.Equal(ChildReadinessStates.Ready, monitor.Readiness);
     }
 
     [Fact]

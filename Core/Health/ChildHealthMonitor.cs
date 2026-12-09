@@ -547,7 +547,11 @@ internal sealed class ChildHealthMonitor
 
     // ------------------------------------------------------------------ steady state
 
-    /// <summary>Records a steady-state UDP check. Returns the consecutive failure count.</summary>
+    /// <summary>
+    /// Records a steady-state UDP check. Returns the consecutive failure count. A bound port alone
+    /// never makes a child ready: a launch that failed readiness, or one a managed activation
+    /// verified, becomes ready only through <see cref="MarkReady"/> after a full readiness probe.
+    /// </summary>
     internal int RecordSteadyCheck(bool? udpBound, string detail)
     {
         var failures = 0;
@@ -559,14 +563,10 @@ internal sealed class ChildHealthMonitor
             {
                 _udpFailures = 0;
                 _steadyFailure = null;
-                if (_readiness == ChildReadinessStates.Failed)
-                {
-                    // The game came good after all (for example while the watchdog was holding).
-                    _readiness = ChildReadinessStates.Ready;
-                    _readinessFailure = null;
-                    _readyAt ??= _clock();
-                }
-                _holding = false;
+                // A ready child that got its port back has recovered; a child that never became
+                // ready keeps holding until a full probe confirms it.
+                if (_readiness == ChildReadinessStates.Ready)
+                    _holding = false;
             }
             else if (udpBound == false)
             {

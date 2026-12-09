@@ -168,12 +168,7 @@ internal sealed class ChildHealthWatchdog
             }
 
             var verdict = InterpretProbe(reply, issued, _monitor.LastNotInMatchReplyUtc);
-            var udpText = udp switch
-            {
-                true => $"UDP port bound",
-                false => "UDP port not bound",
-                null => $"UDP listener table unreadable ({udpReason ?? "unknown"})"
-            };
+            var udpText = DescribeUdp(udp, udpReason);
 
             if (verdict == ProbeVerdict.Healthy && udp != false)
             {
@@ -208,7 +203,10 @@ internal sealed class ChildHealthWatchdog
 
     private async Task SteadyStateAsync(ChildHealthOptions options, CancellationToken cancellationToken)
     {
-        var nextCheck = _clock() + options.CheckInterval;
+        // A child that is not confirmed ready (a managed activation just finished verifying it,
+        // or its launch failed and the watchdog keeps it) is probed right away and on every check
+        // until the full readiness probe passes; a bound port alone never makes it ready.
+        var nextCheck = _monitor.Readiness == ChildReadinessStates.Ready ? _clock() + options.CheckInterval : _clock();
         while (true)
         {
             await _delay(SteadyTick, cancellationToken).ConfigureAwait(false);
@@ -224,13 +222,12 @@ internal sealed class ChildHealthWatchdog
             if (_host.RestartInProgress || _host.ManagedActivationOwnsVerification())
                 continue;
 
+            if (_monitor.Readiness != ChildReadinessStates.Ready &&
+                await TryConfirmReadyAsync(cancellationToken).ConfigureAwait(false))
+                continue;
+
             var udp = _host.IsGameUdpPortBound(out var reason);
-            var failures = _monitor.RecordSteadyCheck(udp, udp switch
-            {
-                true => "UDP port bound",
-                false => "UDP port not bound",
-                null => $"UDP listener table unreadable ({reason ?? "unknown"})"
-            });
+            var failures = _monitor.RecordSteadyCheck(udp, DescribeUdp(udp, reason));
 
             if (failures >= options.FailureThreshold)
             {
@@ -247,6 +244,38 @@ internal sealed class ChildHealthWatchdog
             _monitor.RemindIfHolding();
         }
     }
+
+    /// <summary>One full readiness probe: UDP not known unbound and a correlated players reply.</summary>
+    private async Task<bool> TryConfirmReadyAsync(CancellationToken cancellationToken)
+    {
+        if (!_host.GameConsoleConnected)
+            return false;
+        var udp = _host.IsGameUdpPortBound(out var udpReason);
+        if (udp == false)
+            return false;
+
+        PlayerProbeResult? reply = null;
+        try
+        {
+            reply = await _host.ProbePlayersQuietAsync(ProbeTimeout, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is TimeoutException or InvalidOperationException or ArgumentOutOfRangeException)
+        {
+        }
+
+        if (reply == null)
+            return false;
+        _monitor.MarkReady($"{DescribeUdp(udp, udpReason)}; correlated players reply: {reply.Players}");
+        await HandleFatalRecoveryAsync(reply.Players, cancellationToken).ConfigureAwait(false);
+        return true;
+    }
+
+    private static string DescribeUdp(bool? udp, string? unavailableReason) => udp switch
+    {
+        true => "UDP port bound",
+        false => "UDP port not bound",
+        null => $"UDP listener table unreadable ({unavailableReason ?? "unknown"})"
+    };
 
     private async Task HandleFatalRecoveryAsync(int? knownPlayers, CancellationToken cancellationToken)
     {
