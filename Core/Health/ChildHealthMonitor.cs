@@ -102,6 +102,7 @@ internal sealed record FatalRecovery(IReadOnlyList<string> Culprits, string Mess
 internal sealed class ChildHealthMonitor
 {
     internal const string NotInMatchReply = "You must join a server to execute this command";
+    private const string ReminderKey = "still-unhealthy";
 
     private readonly object _lock = new();
     private readonly object _writeLock = new();
@@ -484,6 +485,7 @@ internal sealed class ChildHealthMonitor
                         else
                         {
                             _holding = true;
+                            _lastAlertByKey[ReminderKey] = now;
                             message += $"; relaunch bound ({_options.MaxRelaunches} per {_options.RelaunchWindow.TotalMinutes:0} min) spent, keeping the game as it is and alerting only";
                         }
                     }
@@ -596,6 +598,8 @@ internal sealed class ChildHealthMonitor
 
             var wasHolding = _holding;
             _holding = true;
+            if (!wasHolding)
+                _lastAlertByKey[ReminderKey] = now;
             var holdMessage = $"{reason}; relaunch bound ({max} per {_options.RelaunchWindow.TotalMinutes:0} min) spent, holding and alerting only";
             if (!wasHolding)
                 Log("[Health] UNHEALTHY: " + holdMessage, ConsoleColor.Red);
@@ -614,7 +618,7 @@ internal sealed class ChildHealthMonitor
     internal void RemindIfHolding()
     {
         Mutate(() => _holding && _status == ChildHealthStatuses.Unhealthy
-            ? new Cause("still-unhealthy", "still unhealthy; the watchdog relaunch bound is spent: " + FirstReason(), "still-unhealthy")
+            ? new Cause("still-unhealthy", "still unhealthy; the watchdog relaunch bound is spent: " + FirstReason(), ReminderKey)
             : null);
     }
 
