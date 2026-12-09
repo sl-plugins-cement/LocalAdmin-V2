@@ -144,6 +144,7 @@ internal sealed class ChildHealthMonitor
     private PrelaunchReport? _prelaunch;
     private DateTime? _prelaunchAt;
     private string? _lastFingerprint;
+    private PrelaunchCommandSnapshot? _prelaunchCommand;
     private List<string> _qSkip = new();
     private bool _qSafeMode;
     private bool _qNotPlugin;
@@ -236,6 +237,26 @@ internal sealed class ChildHealthMonitor
                 }
             }
             return cause;
+        });
+    }
+
+    internal void RecordPrelaunchCommand(string command, HookProcessOutcome outcome)
+    {
+        Mutate(() =>
+        {
+            _prelaunchCommand = new PrelaunchCommandSnapshot
+            {
+                Command = command,
+                RanAt = ActivationRecordStore.FormatTimestamp(_clock()),
+                Ok = outcome.Ok,
+                ExitCode = outcome.ExitCode,
+                TimedOut = outcome.TimedOut,
+                ElapsedMs = (long)outcome.Elapsed.TotalMilliseconds,
+                Error = outcome.Error
+            };
+            return outcome.Ok
+                ? null
+                : new Cause("prelaunch-command-failed", $"prelaunch command {command} failed: {outcome.Error}", "prelaunch-command:" + outcome.Error);
         });
     }
 
@@ -919,6 +940,8 @@ internal sealed class ChildHealthMonitor
             .Select(f => "plugin failed and was unloaded: " + f));
         warnings.AddRange(_skipped.Select(s => "loader skipped an unreadable directory: " + s));
         warnings.AddRange(_duplicates.Select(d => "loader skipped a duplicate plugin assembly: " + d));
+        if (_prelaunchCommand is { Ok: false } failedCommand)
+            warnings.Add($"prelaunch command failed: {failedCommand.Error}");
         if (_prelaunch != null)
         {
             warnings.AddRange(_prelaunch.Findings
@@ -997,6 +1020,7 @@ internal sealed class ChildHealthMonitor
                     Detail = f.Detail
                 }).ToList()
             },
+            PrelaunchCommand = _prelaunchCommand,
             Quarantine = new QuarantineSnapshot
             {
                 Active = QuarantineActiveCore,

@@ -69,6 +69,9 @@ public class Config
     public int ChildHealthAlertRepeatMinutes = 30;
     public string ChildHealthAlertCommand = string.Empty;
     public string ChildHealthAlertArgs = string.Empty;
+    // Runs right before every game child spawn; "$port" in the arguments becomes the game port.
+    public string PrelaunchCommand = string.Empty;
+    public string PrelaunchCommandArgs = string.Empty;
 
     public string SerializeConfig()
     {
@@ -217,6 +220,12 @@ public class Config
 
         sb.Append("child_health_alert_args: ");
         sb.AppendLine(ChildHealthAlertArgs);
+
+        sb.Append("prelaunch_command: ");
+        sb.AppendLine(PrelaunchCommand);
+
+        sb.Append("prelaunch_command_args: ");
+        sb.AppendLine(PrelaunchCommandArgs);
 
         return sb.ToString();
     }
@@ -445,6 +454,14 @@ public class Config
                 case "child_health_alert_args":
                     cfg.ChildHealthAlertArgs = sp[1].Trim();
                     break;
+
+                case "prelaunch_command":
+                    cfg.PrelaunchCommand = sp[1].Trim();
+                    break;
+
+                case "prelaunch_command_args":
+                    cfg.PrelaunchCommandArgs = sp[1].Trim();
+                    break;
             }
 
             if (!cfg.EnableLaLogs || cfg.LaLogsExpirationDays == 0)
@@ -556,6 +573,9 @@ public class Config
         sb.AppendLine(string.IsNullOrWhiteSpace(ChildHealthAlertCommand)
             ? "- Health alert command is not configured."
             : $"- Health alert command: {ChildHealthAlertCommand} {ChildHealthAlertArgs}".TrimEnd());
+        sb.AppendLine(string.IsNullOrWhiteSpace(PrelaunchCommand)
+            ? "- Prelaunch command is not configured."
+            : $"- Prelaunch command (before every game launch): {PrelaunchCommand} {PrelaunchCommandArgs}".TrimEnd());
 
         return sb.ToString();
     }

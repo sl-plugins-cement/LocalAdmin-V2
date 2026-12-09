@@ -1786,44 +1786,23 @@ public sealed class LocalAdmin : IDisposable, Policy.IRestartHost, IActivationHo
     }
 
     /// <summary>
-    /// Runs the prelaunch loader check (bounded wait, detection only) and applies the launch plan
-    /// (quarantine / safe mode environment variables) to the child's start info. Never throws.
+    /// Runs the operator's prelaunch command, then the prelaunch loader check (bounded wait,
+    /// detection only), and applies the launch plan (quarantine / safe mode environment variables)
+    /// to the child's start info. Never throws.
     /// </summary>
     private ChildLaunchPlan PrepareChildLaunch(string gameWorkingDirectory, ProcessStartInfo startInfo)
     {
-        var plan = ChildLaunchPlan.Full;
         try
         {
-            var options = ChildHealth.Options;
-            if (options.PrelaunchCheckEnabled || options.WatchdogEnabled)
-            {
-                var walk = PrelaunchLoaderCheck.StartForLaunch(gameWorkingDirectory, GamePort, out var finished);
-                if (finished)
-                    ChildHealth.ApplyPrelaunch(walk.Result);
-                else
-                {
-                    ConsoleUtil.WriteLine("[Health] Prelaunch loader check is still running; launching anyway.", ConsoleColor.DarkGray);
-                    _ = walk.ContinueWith(t => ChildHealth.ApplyPrelaunch(t.Result), TaskContinuationOptions.OnlyOnRanToCompletion);
-                }
-            }
-
-            plan = ChildHealth.PlanLaunch(_launchActivationOwned);
+            var command = Configuration == null ? null : PrelaunchCommand.FromConfig(Configuration, GamePort);
+            return new ChildLaunchPreparer(ChildHealth, command)
+                .Prepare(gameWorkingDirectory, GamePort, _launchActivationOwned, startInfo);
         }
         catch (Exception ex)
         {
-            ConsoleUtil.WriteLine($"[Health] Prelaunch preparation failed; launching with the full plugin set: {ex.Message}", ConsoleColor.Yellow);
-            plan = new ChildLaunchPlan(_launchActivationOwned, Array.Empty<string>(), false);
+            ConsoleUtil.WriteLine($"[Health] Prelaunch preparation failed: {ex.Message}", ConsoleColor.Yellow);
+            return new ChildLaunchPlan(_launchActivationOwned, Array.Empty<string>(), false);
         }
-
-        try
-        {
-            ChildLaunchEnvironment.Apply(startInfo, plan);
-        }
-        catch (Exception ex)
-        {
-            ConsoleUtil.WriteLine($"[Health] Could not set the loader guard variables: {ex.Message}", ConsoleColor.Yellow);
-        }
-        return plan;
     }
 
     private void StartChildHealthWatchdog(int? pid, ChildLaunchPlan plan)

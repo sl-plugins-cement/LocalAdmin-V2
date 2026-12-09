@@ -47,6 +47,7 @@ internal sealed record ChildHealthSnapshot
     [JsonPropertyName("udp_consecutive_failures")] public int UdpConsecutiveFailures { get; init; }
     [JsonPropertyName("loader_guard")] public required LoaderGuardSnapshot LoaderGuard { get; init; }
     [JsonPropertyName("prelaunch")] public PrelaunchSnapshot? Prelaunch { get; init; }
+    [JsonPropertyName("prelaunch_command")] public PrelaunchCommandSnapshot? PrelaunchCommand { get; init; }
     [JsonPropertyName("quarantine")] public required QuarantineSnapshot Quarantine { get; init; }
     [JsonPropertyName("launch")] public required LaunchSnapshot Launch { get; init; }
     [JsonPropertyName("watchdog")] public required WatchdogSnapshot Watchdog { get; init; }
@@ -114,6 +115,18 @@ internal sealed record PrelaunchSnapshot
     [JsonPropertyName("elapsed_ms")] public long ElapsedMs { get; init; }
     [JsonPropertyName("roots")] public required List<string> Roots { get; init; }
     [JsonPropertyName("findings")] public required List<PrelaunchFindingSnapshot> Findings { get; init; }
+}
+
+/// <summary>The last run of the operator's <c>prelaunch_command</c>.</summary>
+internal sealed record PrelaunchCommandSnapshot
+{
+    [JsonPropertyName("command")] public required string Command { get; init; }
+    [JsonPropertyName("ran_at")] public required string RanAt { get; init; }
+    [JsonPropertyName("ok")] public bool Ok { get; init; }
+    [JsonPropertyName("exit_code")] public int? ExitCode { get; init; }
+    [JsonPropertyName("timed_out")] public bool TimedOut { get; init; }
+    [JsonPropertyName("elapsed_ms")] public long ElapsedMs { get; init; }
+    [JsonPropertyName("error")] public string? Error { get; init; }
 }
 
 internal sealed record PrelaunchFindingSnapshot

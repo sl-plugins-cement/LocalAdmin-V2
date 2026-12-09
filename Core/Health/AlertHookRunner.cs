@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Threading;
@@ -11,43 +12,35 @@ using System.Threading.Tasks;
 
 namespace LocalAdmin.V2.Core.Health;
 
-internal sealed record AlertHookOutcome(bool Ok, int? ExitCode, bool TimedOut, string? Error);
-
-internal interface IAlertHookRunner
-{
-    Task<AlertHookOutcome> RunAsync(string eventJson, CancellationToken cancellationToken = default);
-}
+internal sealed record HookProcessOutcome(
+    bool Ok,
+    int? ExitCode,
+    bool TimedOut,
+    string? Error,
+    string Stdout,
+    string Stderr,
+    TimeSpan Elapsed);
 
 /// <summary>
-/// Runs the operator's alert command with the event JSON on stdin. No shell is involved, the
-/// command must be an absolute path, and a run that exceeds the timeout is killed with its
-/// process tree. Failures are returned, never thrown.
+/// Runs one operator-configured command: no shell, an absolute executable path, optional stdin,
+/// bounded output capture and a hard timeout after which the process tree is killed. Failures are
+/// returned, never thrown.
 /// </summary>
-internal sealed class AlertHookRunner : IAlertHookRunner
+internal static class HookProcess
 {
-    internal static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(10);
-    private const int MaximumCapturedCharacters = 4096;
+    private const int MaximumCapturedCharacters = 16 * 1024;
 
-    private readonly string _command;
-    private readonly IReadOnlyList<string> _arguments;
-    private readonly TimeSpan _timeout;
-
-    internal AlertHookRunner(string command, IReadOnlyList<string> arguments, TimeSpan? timeout = null)
+    internal static async Task<HookProcessOutcome> RunAsync(
+        string command,
+        IReadOnlyList<string> arguments,
+        string? stdin,
+        TimeSpan timeout,
+        CancellationToken cancellationToken = default)
     {
-        if (!Path.IsPathFullyQualified(command))
-            throw new ArgumentException("child_health_alert_command must be an absolute path.", nameof(command));
-        _command = command;
-        _arguments = arguments;
-        _timeout = timeout ?? DefaultTimeout;
-    }
-
-    internal string Command => _command;
-
-    public async Task<AlertHookOutcome> RunAsync(string eventJson, CancellationToken cancellationToken = default)
-    {
+        var started = Stopwatch.StartNew();
         var startInfo = new ProcessStartInfo
         {
-            FileName = _command,
+            FileName = command,
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardInput = true,
@@ -55,7 +48,7 @@ internal sealed class AlertHookRunner : IAlertHookRunner
             RedirectStandardError = true,
             StandardInputEncoding = new UTF8Encoding(false)
         };
-        foreach (var argument in _arguments)
+        foreach (var argument in arguments)
             startInfo.ArgumentList.Add(argument);
 
         Process process;
@@ -65,13 +58,13 @@ internal sealed class AlertHookRunner : IAlertHookRunner
         }
         catch (Exception ex)
         {
-            return new AlertHookOutcome(false, null, false, $"could not start: {ex.Message}");
+            return new HookProcessOutcome(false, null, false, $"could not start: {ex.Message}", string.Empty, string.Empty, started.Elapsed);
         }
 
         using (process)
         {
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(_timeout);
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(timeout);
 
             var stdout = DrainAsync(process.StandardOutput);
             var stderr = DrainAsync(process.StandardError);
@@ -79,9 +72,12 @@ internal sealed class AlertHookRunner : IAlertHookRunner
             {
                 try
                 {
-                    await process.StandardInput.WriteAsync(eventJson.AsMemory(), timeout.Token).ConfigureAwait(false);
-                    await process.StandardInput.WriteLineAsync().ConfigureAwait(false);
-                    await process.StandardInput.FlushAsync(timeout.Token).ConfigureAwait(false);
+                    if (stdin != null)
+                    {
+                        await process.StandardInput.WriteAsync(stdin.AsMemory(), deadline.Token).ConfigureAwait(false);
+                        await process.StandardInput.WriteLineAsync().ConfigureAwait(false);
+                        await process.StandardInput.FlushAsync(deadline.Token).ConfigureAwait(false);
+                    }
                 }
                 catch (IOException)
                 {
@@ -93,20 +89,26 @@ internal sealed class AlertHookRunner : IAlertHookRunner
                     catch { /* already closed by the child */ }
                 }
 
-                await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
+                await process.WaitForExitAsync(deadline.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
                 Kill(process);
-                return new AlertHookOutcome(false, null, true, $"timed out after {_timeout.TotalSeconds:0.#} s and was killed");
+                return new HookProcessOutcome(false, null, true,
+                    $"timed out after {timeout.TotalSeconds.ToString("0.#", CultureInfo.InvariantCulture)} s and was killed",
+                    await CompleteOrEmpty(stdout).ConfigureAwait(false),
+                    await CompleteOrEmpty(stderr).ConfigureAwait(false),
+                    started.Elapsed);
             }
 
             var errorText = await CompleteOrEmpty(stderr).ConfigureAwait(false);
-            await CompleteOrEmpty(stdout).ConfigureAwait(false);
+            var outputText = await CompleteOrEmpty(stdout).ConfigureAwait(false);
+            var firstError = errorText.Split('\n', 2)[0].Trim();
             return process.ExitCode == 0
-                ? new AlertHookOutcome(true, 0, false, null)
-                : new AlertHookOutcome(false, process.ExitCode, false,
-                    $"exited {process.ExitCode}{(errorText.Length > 0 ? ": " + errorText : string.Empty)}");
+                ? new HookProcessOutcome(true, 0, false, null, outputText, errorText, started.Elapsed)
+                : new HookProcessOutcome(false, process.ExitCode, false,
+                    $"exited {process.ExitCode}{(firstError.Length > 0 ? ": " + Bound(firstError, 300) : string.Empty)}",
+                    outputText, errorText, started.Elapsed);
         }
     }
 
@@ -146,6 +148,8 @@ internal sealed class AlertHookRunner : IAlertHookRunner
         return result;
     }
 
+    private static string Bound(string text, int max) => text.Length <= max ? text : text[..max];
+
     private static async Task<string> DrainAsync(StreamReader reader)
     {
         var buffer = new char[1024];
@@ -168,8 +172,7 @@ internal sealed class AlertHookRunner : IAlertHookRunner
             return string.Empty;
         try
         {
-            var text = await task.ConfigureAwait(false);
-            return text.Length <= 300 ? text : text[..300];
+            return await task.ConfigureAwait(false);
         }
         catch
         {
@@ -189,4 +192,40 @@ internal sealed class AlertHookRunner : IAlertHookRunner
             // Best effort; the timeout is reported either way.
         }
     }
+}
+
+internal sealed record AlertHookOutcome(bool Ok, int? ExitCode, bool TimedOut, string? Error);
+
+internal interface IAlertHookRunner
+{
+    Task<AlertHookOutcome> RunAsync(string eventJson, CancellationToken cancellationToken = default);
+}
+
+/// <summary>Runs the operator's alert command with the event JSON on stdin.</summary>
+internal sealed class AlertHookRunner : IAlertHookRunner
+{
+    internal static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(10);
+
+    private readonly string _command;
+    private readonly IReadOnlyList<string> _arguments;
+    private readonly TimeSpan _timeout;
+
+    internal AlertHookRunner(string command, IReadOnlyList<string> arguments, TimeSpan? timeout = null)
+    {
+        if (!Path.IsPathFullyQualified(command))
+            throw new ArgumentException("child_health_alert_command must be an absolute path.", nameof(command));
+        _command = command;
+        _arguments = arguments;
+        _timeout = timeout ?? DefaultTimeout;
+    }
+
+    internal string Command => _command;
+
+    public async Task<AlertHookOutcome> RunAsync(string eventJson, CancellationToken cancellationToken = default)
+    {
+        var outcome = await HookProcess.RunAsync(_command, _arguments, eventJson, _timeout, cancellationToken).ConfigureAwait(false);
+        return new AlertHookOutcome(outcome.Ok, outcome.ExitCode, outcome.TimedOut, outcome.Error);
+    }
+
+    internal static IReadOnlyList<string> SplitArguments(string? text) => HookProcess.SplitArguments(text);
 }
