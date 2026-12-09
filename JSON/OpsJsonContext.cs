@@ -13,4 +13,5 @@ namespace LocalAdmin.V2.JSON;
 [JsonSerializable(typeof(OpsCommandResponse))]
 [JsonSerializable(typeof(RestartWhenTypedResponse))]
 [JsonSerializable(typeof(PlayerCountTypedResponse))]
+[JsonSerializable(typeof(HealthTypedResponse))]
 internal sealed partial class OpsJsonContext : JsonSerializerContext;

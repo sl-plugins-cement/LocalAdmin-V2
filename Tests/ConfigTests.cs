@@ -35,6 +35,13 @@ public sealed class ConfigTests
             OpsLane = "oa/prod",
             OpsStateRoot = "/var/lib/scpsl-ops-test",
             OpsCliPath = "/usr/local/bin/scpsl-ops",
+            PrelaunchLoaderCheckEnabled = false,
+            PrelaunchPermissionHelper = "/usr/local/sbin/scpsl-normalize-perms",
+            ChildReadinessWatchdogEnabled = false,
+            ChildReadinessTimeoutSeconds = 95,
+            ChildReadinessMaxRestarts = 1,
+            ChildSteadyUdpGraceSeconds = 20,
+            HealthAlertCommand = "/usr/local/sbin/scpsl-alert",
         };
 
         var roundTripped = Config.DeserializeConfig(cfg.SerializeConfig().Split('\n'));
@@ -52,6 +59,13 @@ public sealed class ConfigTests
         Assert.Equal("oa/prod", roundTripped.OpsLane);
         Assert.Equal("/var/lib/scpsl-ops-test", roundTripped.OpsStateRoot);
         Assert.Equal("/usr/local/bin/scpsl-ops", roundTripped.OpsCliPath);
+        Assert.False(roundTripped.PrelaunchLoaderCheckEnabled);
+        Assert.Equal("/usr/local/sbin/scpsl-normalize-perms", roundTripped.PrelaunchPermissionHelper);
+        Assert.False(roundTripped.ChildReadinessWatchdogEnabled);
+        Assert.Equal(95, roundTripped.ChildReadinessTimeoutSeconds);
+        Assert.Equal(1, roundTripped.ChildReadinessMaxRestarts);
+        Assert.Equal(20, roundTripped.ChildSteadyUdpGraceSeconds);
+        Assert.Equal("/usr/local/sbin/scpsl-alert", roundTripped.HealthAlertCommand);
     }
 
     [Fact]

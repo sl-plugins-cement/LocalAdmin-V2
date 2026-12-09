@@ -31,7 +31,7 @@ namespace LocalAdmin.V2.Core;
     * Blue - normal SCPSL log
 */
 
-public sealed class LocalAdmin : IDisposable, Policy.IRestartHost, IActivationHost
+public sealed class LocalAdmin : IDisposable, Policy.IRestartHost, IActivationHost, IChildReadinessHost
 {
     public const string VersionString = "2.5.18";
     private const ushort DefaultPort = 7777;
@@ -70,6 +70,10 @@ public sealed class LocalAdmin : IDisposable, Policy.IRestartHost, IActivationHo
     internal NativeRestartNextRoundTracker NativeRestartNextRound => _nativeRnr;
     private readonly PlayerProbeCoordinator _playerProbe;
     private CancellationTokenSource? _policyCts;
+    private CancellationTokenSource? _readinessWatchdogCts;
+    private ChildReadinessWatchdog? _readinessWatchdog;
+    private LoaderPrelaunchReport? _lastPrelaunchReport;
+    private static int _consecutiveReadinessRestarts;
     private ActivationCoordinator? _activation;
     private string? _activationInitializationError;
 
@@ -627,6 +631,8 @@ public sealed class LocalAdmin : IDisposable, Policy.IRestartHost, IActivationHo
                 }
             }
 
+            StartChildReadinessWatchdog();
+
             if (autoEula)
                 ConsoleUtil.WriteLine("SCP: Secret Laboratory EULA (https://link.scpslgame.com/eula) was accepted by providing a startup argument or setting an environment variable.", ConsoleColor.Yellow);
 
@@ -678,6 +684,9 @@ public sealed class LocalAdmin : IDisposable, Policy.IRestartHost, IActivationHo
 
         ConsoleUtil.WriteLine($"Started new session on port {GamePort}.", ConsoleColor.DarkGreen);
         ConsoleUtil.WriteLine("Trying to start server...", ConsoleColor.Gray);
+
+        RunPrelaunchLoaderCheck();
+        InitializeChildReadinessWatchdog();
 
         SetupServer();
 
@@ -1033,6 +1042,7 @@ public sealed class LocalAdmin : IDisposable, Policy.IRestartHost, IActivationHo
                 if (!redirectStreams || string.IsNullOrWhiteSpace(args.Data))
                     return;
 
+                ObserveLoaderFaultLine(args.Data);
                 ConsoleUtil.WriteLine("[STDOUT] " + args.Data, ConsoleColor.Gray,
                     log: Configuration.LaLogStdoutStderr,
                     display: printStd);
@@ -1043,6 +1053,7 @@ public sealed class LocalAdmin : IDisposable, Policy.IRestartHost, IActivationHo
                 if (!redirectStreams || string.IsNullOrWhiteSpace(args.Data))
                     return;
 
+                ObserveLoaderFaultLine(args.Data);
                 ConsoleUtil.WriteLine("[STDERR] " + args.Data, ConsoleColor.DarkMagenta,
                     log: Configuration.LaLogStdoutStderr,
                     display: printStd);
@@ -1151,6 +1162,7 @@ public sealed class LocalAdmin : IDisposable, Policy.IRestartHost, IActivationHo
         CommandService.RegisterCommand(new RestartCommand());
         CommandService.RegisterCommand(new RestartWhenCommand());
         CommandService.RegisterCommand(new PlayerCountCommand());
+        CommandService.RegisterCommand(new HealthCommand());
         CommandService.RegisterCommand(new ForceRestartCommand());
         CommandService.RegisterCommand(new HelpCommand());
         CommandService.RegisterCommand(new LicenseCommand());
@@ -1203,6 +1215,10 @@ public sealed class LocalAdmin : IDisposable, Policy.IRestartHost, IActivationHo
             // session (which resets the static _exit flag back to false).
             try { _policyCts?.Cancel(); }
             catch { /* ignore */ }
+            try { _readinessWatchdogCts?.Cancel(); }
+            catch { /* ignore */ }
+            if (_readinessWatchdog != null)
+                Volatile.Write(ref _consecutiveReadinessRestarts, _readinessWatchdog.ConsecutiveRestarts);
             RestartIntents.StopForSessionEnd();
             _activation?.StopForSessionEnd();
 
@@ -1610,6 +1626,7 @@ public sealed class LocalAdmin : IDisposable, Policy.IRestartHost, IActivationHo
             if (acceptedPlayersReply.HasValue)
                 _playerProbe.AcceptReply(acceptedPlayersReply.Value, DateTime.UtcNow);
             _nativeRnr.ObserveConsoleLine(strippedLine);
+            ObserveLoaderFaultLine(strippedLine);
         }
         catch
         {
@@ -1656,6 +1673,183 @@ public sealed class LocalAdmin : IDisposable, Policy.IRestartHost, IActivationHo
     bool? IActivationHost.IsGameUdpPortBound(out string? unavailableReason) => IsGameUdpPortBound(out unavailableReason);
 
     void IActivationHost.ForceActivationSessionRestart(string reason) => ForceScheduledRestart(reason);
+
+    bool IChildReadinessHost.GameProcessRunning => _gameProcess is { HasExited: false };
+
+    int? IChildReadinessHost.GameProcessId => _gameProcess is { HasExited: false } p ? p.Id : _processId;
+
+    bool IChildReadinessHost.GameConsoleConnected => Server is { Connected: true };
+
+    bool IChildReadinessHost.HeartbeatMonitoringAvailable =>
+        EnableGameHeartbeat && CurrentHeartbeatStatus != HeartbeatStatus.Disabled;
+
+    bool IChildReadinessHost.StartupHeartbeatReady =>
+        EnableGameHeartbeat && CurrentHeartbeatStatus == HeartbeatStatus.Active;
+
+    bool IChildReadinessHost.IsActivationVerifying => _activation?.IsVerificationActive is true;
+
+    bool? IChildReadinessHost.IsGameUdpPortBound(out string? unavailableReason) => IsGameUdpPortBound(out unavailableReason);
+
+    Task<PlayerProbeResult> IChildReadinessHost.ProbePlayersQuietAsync(TimeSpan timeout, CancellationToken cancellationToken) =>
+        ProbePlayersQuietAsync(timeout, cancellationToken);
+
+    bool IChildReadinessHost.ForceWatchdogRestart(string reason)
+    {
+        if (_readinessWatchdog != null)
+            Volatile.Write(ref _consecutiveReadinessRestarts, _readinessWatchdog.ConsecutiveRestarts);
+        return ForceScheduledRestart(reason);
+    }
+
+    void IChildReadinessHost.LogInfo(string message) => ConsoleUtil.WriteLine(message, ConsoleColor.DarkGreen);
+
+    void IChildReadinessHost.LogWarning(string message) => ConsoleUtil.WriteLine(message, ConsoleColor.Yellow);
+
+    void IChildReadinessHost.LogError(string message) => ConsoleUtil.WriteLine(message, ConsoleColor.Red);
+
+    internal ChildReadinessSnapshot GetChildHealthSnapshot()
+    {
+        var watchdog = _readinessWatchdog;
+        if (watchdog != null)
+            return watchdog.GetSnapshot();
+
+        var udp = IsGameUdpPortBound(out _);
+        return new ChildReadinessSnapshot
+        {
+            State = "starting",
+            Ok = false,
+            Detail = "child readiness watchdog has not initialized yet",
+            ChildPid = _processId,
+            ProcessRunning = _gameProcess is { HasExited: false },
+            ConsoleConnected = Server is { Connected: true },
+            HeartbeatReady = !EnableGameHeartbeat || CurrentHeartbeatStatus == HeartbeatStatus.Active,
+            UdpBound = udp,
+            LastPlayers = null,
+            ConsecutiveWatchdogRestarts = Volatile.Read(ref _consecutiveReadinessRestarts),
+            LastLoaderFault = null,
+            InaccessiblePaths = _lastPrelaunchReport?.InaccessiblePaths ?? Array.Empty<string>(),
+            NestedPluginDlls = _lastPrelaunchReport?.NestedPluginDlls ?? Array.Empty<string>(),
+            PrelaunchHealed = _lastPrelaunchReport?.Healed ?? false,
+            ObservedAtUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture)
+        };
+    }
+
+    private void RunPrelaunchLoaderCheck()
+    {
+        _lastPrelaunchReport = null;
+        if (Configuration is not { PrelaunchLoaderCheckEnabled: true })
+            return;
+
+        try
+        {
+            var report = LoaderPrelaunchCheck.RunAsync(
+                PathManager.GameUserDataRoot,
+                GamePort,
+                Configuration.PrelaunchPermissionHelper).GetAwaiter().GetResult();
+            _lastPrelaunchReport = report;
+
+            if (report.HelperAttempted)
+            {
+                if (report.Healed)
+                {
+                    ConsoleUtil.WriteLine(
+                        "[PrelaunchCheck] Permission helper repaired inaccessible LabAPI paths before game launch.",
+                        ConsoleColor.DarkGreen);
+                }
+                else
+                {
+                    ConsoleUtil.WriteLine(
+                        $"[PrelaunchCheck] Permission helper ran (ok={report.HelperSucceeded}) but {report.InaccessiblePaths.Count} path(s) remain inaccessible: {report.HelperMessage ?? "no output"}",
+                        ConsoleColor.Red);
+                }
+            }
+            else if (!string.IsNullOrWhiteSpace(report.HelperMessage))
+            {
+                ConsoleUtil.WriteLine($"[PrelaunchCheck] {report.HelperMessage}", ConsoleColor.Yellow);
+            }
+
+            if (report.InaccessiblePaths.Count > 0)
+            {
+                ConsoleUtil.WriteLine(
+                    $"[PrelaunchCheck] WARNING: {report.InaccessiblePaths.Count} LabAPI path(s) are inaccessible to this service account (first: '{report.InaccessiblePaths[0]}').",
+                    ConsoleColor.Red);
+            }
+
+            if (report.NestedPluginDlls.Count > 0)
+            {
+                ConsoleUtil.WriteLine(
+                    $"[PrelaunchCheck] WARNING: {report.NestedPluginDlls.Count} nested plugin DLL(s) found under plugin subdirectories (first: '{report.NestedPluginDlls[0]}'). Keep backups outside LabAPI/plugins.",
+                    ConsoleColor.Yellow);
+            }
+        }
+        catch (Exception ex)
+        {
+            ConsoleUtil.WriteLine($"[PrelaunchCheck] Loader-access scan failed: {ex.Message}", ConsoleColor.Yellow);
+        }
+    }
+
+    private void InitializeChildReadinessWatchdog()
+    {
+        var cfg = Configuration ?? new Config();
+        var options = new ChildReadinessWatchdogOptions
+        {
+            Enabled = cfg.ChildReadinessWatchdogEnabled,
+            ReadinessTimeout = TimeSpan.FromSeconds(cfg.ChildReadinessTimeoutSeconds),
+            MaxConsecutiveRestarts = cfg.ChildReadinessMaxRestarts,
+            SteadyUdpGrace = TimeSpan.FromSeconds(cfg.ChildSteadyUdpGraceSeconds),
+            Lane = cfg.OpsLane,
+            Port = GamePort,
+            AlertCommand = cfg.HealthAlertCommand
+        };
+
+        _readinessWatchdog = new ChildReadinessWatchdog(
+            this,
+            options,
+            _lastPrelaunchReport,
+            Volatile.Read(ref _consecutiveReadinessRestarts));
+    }
+
+    private void StartChildReadinessWatchdog()
+    {
+        var watchdog = _readinessWatchdog;
+        if (watchdog == null || Configuration is not { ChildReadinessWatchdogEnabled: true })
+            return;
+
+        _readinessWatchdogCts?.Dispose();
+        _readinessWatchdogCts = new CancellationTokenSource();
+        var token = _readinessWatchdogCts.Token;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await watchdog.RunAsync(token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+            catch (Exception ex)
+            {
+                ConsoleUtil.WriteLine($"[HealthWatchdog] Unexpected watchdog error: {ex.Message}", ConsoleColor.Yellow);
+            }
+            finally
+            {
+                Volatile.Write(ref _consecutiveReadinessRestarts, watchdog.ConsecutiveRestarts);
+            }
+        }, token);
+    }
+
+    private void ObserveLoaderFaultLine(string line)
+    {
+        var watchdog = _readinessWatchdog;
+        if (watchdog == null || string.IsNullOrWhiteSpace(line))
+            return;
+
+        if (line.Contains("[SCPSL-PATCH] Fatal PluginLoader.Initialize", StringComparison.OrdinalIgnoreCase) ||
+            line.Contains("UnauthorizedAccessException", StringComparison.OrdinalIgnoreCase) ||
+            line.Contains("Skipping inaccessible directory", StringComparison.OrdinalIgnoreCase) ||
+            line.Contains("LabApi.Loader.PluginLoader.LoadAllPlugins", StringComparison.OrdinalIgnoreCase) ||
+            line.Contains("LabApi.Loader.PluginLoader.Initialize", StringComparison.OrdinalIgnoreCase))
+        {
+            watchdog.ObserveLoaderFault(line);
+        }
+    }
 
     // A failed read is reported as unobservable, never as "not bound": readiness must not treat a
     // broken observer as evidence against a healthy game.

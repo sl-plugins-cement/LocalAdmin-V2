@@ -57,6 +57,15 @@ public class Config
         : "/var/lib/scpsl-ops";
     public string OpsCliPath = string.Empty;
 
+    // Prelaunch loader-access guard + state-independent child readiness watchdog.
+    public bool PrelaunchLoaderCheckEnabled = true;
+    public string PrelaunchPermissionHelper = string.Empty;
+    public bool ChildReadinessWatchdogEnabled = true;
+    public int ChildReadinessTimeoutSeconds = 180;
+    public int ChildReadinessMaxRestarts = 2;
+    public int ChildSteadyUdpGraceSeconds = 30;
+    public string HealthAlertCommand = string.Empty;
+
     public string SerializeConfig()
     {
         var sb = new StringBuilder();
@@ -153,6 +162,27 @@ public class Config
 
         sb.Append("ops_cli_path: ");
         sb.AppendLine(OpsCliPath);
+
+        sb.Append("prelaunch_loader_check_enabled: ");
+        sb.AppendLine(PrelaunchLoaderCheckEnabled.ToString().ToLowerInvariant());
+
+        sb.Append("prelaunch_permission_helper: ");
+        sb.AppendLine(PrelaunchPermissionHelper);
+
+        sb.Append("child_readiness_watchdog_enabled: ");
+        sb.AppendLine(ChildReadinessWatchdogEnabled.ToString().ToLowerInvariant());
+
+        sb.Append("child_readiness_timeout_seconds: ");
+        sb.AppendLine(ChildReadinessTimeoutSeconds.ToString());
+
+        sb.Append("child_readiness_max_restarts: ");
+        sb.AppendLine(ChildReadinessMaxRestarts.ToString());
+
+        sb.Append("child_steady_udp_grace_seconds: ");
+        sb.AppendLine(ChildSteadyUdpGraceSeconds.ToString());
+
+        sb.Append("health_alert_command: ");
+        sb.AppendLine(HealthAlertCommand);
 
         sb.Append("auto_restart_empty_enabled: ");
         sb.AppendLine(AutoRestartEmptyEnabled.ToString().ToLowerInvariant());
@@ -323,6 +353,42 @@ public class Config
                     cfg.OpsCliPath = sp[1].Trim();
                     break;
 
+                case "prelaunch_loader_check_enabled" when bool.TryParse(sp[1], out var b):
+                    cfg.PrelaunchLoaderCheckEnabled = b;
+                    break;
+
+                case "prelaunch_permission_helper":
+                    cfg.PrelaunchPermissionHelper = sp[1].Trim();
+                    break;
+
+                case "child_readiness_watchdog_enabled" when bool.TryParse(sp[1], out var b):
+                    cfg.ChildReadinessWatchdogEnabled = b;
+                    break;
+
+                case "child_readiness_timeout_seconds" when int.TryParse(sp[1], out var b):
+                    if (b < 15)
+                        b = 15;
+                    cfg.ChildReadinessTimeoutSeconds = b;
+                    break;
+
+                case "child_readiness_max_restarts" when int.TryParse(sp[1], out var b):
+                    if (b < 0)
+                        b = 0;
+                    if (b > 3)
+                        b = 3;
+                    cfg.ChildReadinessMaxRestarts = b;
+                    break;
+
+                case "child_steady_udp_grace_seconds" when int.TryParse(sp[1], out var b):
+                    if (b < 5)
+                        b = 5;
+                    cfg.ChildSteadyUdpGraceSeconds = b;
+                    break;
+
+                case "health_alert_command":
+                    cfg.HealthAlertCommand = sp[1].Trim();
+                    break;
+
                 case "auto_restart_empty_enabled" when bool.TryParse(sp[1], out var b):
                     cfg.AutoRestartEmptyEnabled = b;
                     break;
@@ -440,6 +506,16 @@ public class Config
         sb.AppendLine(!UsesManagedActivation
             ? $"- Managed activation is DISABLED; typed command lane: {OpsLane}."
             : $"- Managed activation lane: {OpsLane}; state root: {OpsStateRoot}; CLI: {OpsCliPath}");
+
+        sb.AppendLine(PrelaunchLoaderCheckEnabled
+            ? string.IsNullOrWhiteSpace(PrelaunchPermissionHelper)
+                ? "- Prelaunch loader-access check is ENABLED (no permission helper configured)."
+                : $"- Prelaunch loader-access check is ENABLED (permission helper: {PrelaunchPermissionHelper})."
+            : "- Prelaunch loader-access check is DISABLED.");
+
+        sb.AppendLine(ChildReadinessWatchdogEnabled
+            ? $"- Child readiness watchdog is ENABLED (startup timeout {ChildReadinessTimeoutSeconds}s, max recovery restarts {ChildReadinessMaxRestarts}, steady UDP grace {ChildSteadyUdpGraceSeconds}s)."
+            : "- Child readiness watchdog is DISABLED.");
 
         if (AutoRestartEmptyEnabled)
         {
