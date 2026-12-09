@@ -389,8 +389,8 @@ internal sealed class ChildHealthMonitor
                     return new Cause("loader-guard-duplicate", "loader skipped a duplicate plugin assembly: " + marker.Detail, "duplicate:" + marker.Detail);
 
                 case LoaderGuardMarkerKind.PluginFailed:
-                    Log($"[Health] WARNING: plugin {marker.FileName} failed ({marker.Stage ?? "unknown stage"}) and was unloaded: {marker.Detail}", ConsoleColor.Yellow);
-                    return new Cause("loader-guard-plugin-failed", "plugin failed and was unloaded: " + marker.Detail, "plugin-failed:" + marker.FileName);
+                    Log($"[Health] WARNING: plugin {marker.FileName} failed ({marker.Stage ?? "unknown stage"}) and is not running: {marker.Detail}", ConsoleColor.Yellow);
+                    return new Cause("loader-guard-plugin-failed", "plugin failed and is not running: " + marker.Detail, "plugin-failed:" + marker.FileName);
 
                 case LoaderGuardMarkerKind.Quarantined:
                     AddOnce(_quarantinedSeen, marker.FileName!);
@@ -448,7 +448,7 @@ internal sealed class ChildHealthMonitor
             // Decide on what the failed launch actually ran with; a quarantine recorded since
             // (for example a FATAL recovery waiting for its restart) is kept on top.
             var decision = QuarantineLadder.Decide(_launch.Skip, _launch.SafeMode, _qNotPlugin, _activeSeen,
-                _attribution.Implicated, failure);
+                _attribution.Implicated, failure, _attribution.Describe());
             var keep = _qSkip.Concat(_launch.Skip).ToList();
 
             var relaunch = false;
@@ -941,7 +941,7 @@ internal sealed class ChildHealthMonitor
         var warnings = new List<string>();
         warnings.AddRange(_attribution.Failed
             .Where(f => !LaunchAttribution.Contains(_launch.Skip, f))
-            .Select(f => "plugin failed and was unloaded: " + f));
+            .Select(f => "plugin failed and is not running: " + f));
         warnings.AddRange(_skipped.Select(s => "loader skipped an unreadable directory: " + s));
         warnings.AddRange(_duplicates.Select(d => "loader skipped a duplicate plugin assembly: " + d));
         if (_prelaunchCommand is { Ok: false } failedCommand)

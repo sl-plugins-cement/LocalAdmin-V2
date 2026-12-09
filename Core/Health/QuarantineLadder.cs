@@ -33,6 +33,17 @@ internal sealed partial class LaunchAttribution
     internal IReadOnlyList<string> Implicated =>
         _enabling == null || Contains(_failed, _enabling) ? _failed.ToList() : _failed.Append(_enabling).ToList();
 
+    /// <summary>Says why each implicated plugin is blamed, for logs and alerts; empty when none is.</summary>
+    internal string Describe()
+    {
+        var parts = new List<string>(2);
+        if (_failed.Count > 0)
+            parts.Add($"{string.Join(", ", _failed)} failed to load or enable");
+        if (_enabling != null && !Contains(_failed, _enabling))
+            parts.Add($"{_enabling} started enabling and never finished");
+        return string.Join("; ", parts);
+    }
+
     internal void Reset()
     {
         _failed.Clear();
@@ -122,13 +133,15 @@ internal static class QuarantineLadder
     /// <param name="notPluginEpisode">An earlier step already found that vanilla fails too.</param>
     /// <param name="guardActive">The failed launch showed <c>[LoaderGuard] ACTIVE</c>.</param>
     /// <param name="implicated">Plugins the failed launch implicates.</param>
+    /// <param name="evidence">Why they are implicated (<see cref="LaunchAttribution.Describe"/>).</param>
     internal static LadderDecision Decide(
         IReadOnlyList<string> currentSkip,
         bool currentSafeMode,
         bool notPluginEpisode,
         bool guardActive,
         IReadOnlyList<string> implicated,
-        string failure)
+        string failure,
+        string? evidence = null)
     {
         if (notPluginEpisode)
             return new(LadderAction.NotPlugin, currentSkip, false, false,
@@ -145,7 +158,7 @@ internal static class QuarantineLadder
         var fresh = implicated.Where(name => !LaunchAttribution.Contains(currentSkip, name)).ToList();
         if (currentSkip.Count == 0 && fresh.Count > 0)
             return new(LadderAction.Quarantine, fresh, false, false,
-                $"{failure}; relaunching with {string.Join(", ", fresh)} quarantined");
+                $"{failure}; {(string.IsNullOrEmpty(evidence) ? string.Empty : evidence + ", so ")}relaunching with {string.Join(", ", fresh)} quarantined");
 
         return new(LadderAction.SafeMode, currentSkip, true, false, currentSkip.Count > 0
             ? $"{failure}; still not ready with {string.Join(", ", currentSkip)} quarantined, relaunching in safe mode (no plugins)"

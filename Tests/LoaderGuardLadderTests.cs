@@ -88,12 +88,26 @@ public sealed class LoaderGuardLadderTests
     }
 
     [Fact]
+    public void Describes_Why_Each_Plugin_Is_Blamed()
+    {
+        var attribution = new LaunchAttribution();
+        Assert.Equal(string.Empty, attribution.Describe());
+
+        attribution.ObserveLine("[ERROR] [LabApi] [LOADER] Couldn't load the plugin inside '/p/7777/B.dll'");
+        attribution.ObserveMarker(Marker("[LoaderGuard] ENABLING Hangs.dll /p/Hangs.dll"));
+
+        Assert.Equal("B.dll failed to load or enable; Hangs.dll started enabling and never finished", attribution.Describe());
+    }
+
+    [Fact]
     public void Ladder_Quarantines_Attributable_Failures_First()
     {
-        var decision = QuarantineLadder.Decide(Array.Empty<string>(), false, false, true, new[] { "Hangs.dll" }, "not ready");
+        var decision = QuarantineLadder.Decide(Array.Empty<string>(), false, false, true, new[] { "Hangs.dll" }, "not ready",
+            "Hangs.dll started enabling and never finished");
         Assert.Equal(LadderAction.Quarantine, decision.Action);
         Assert.Equal(new[] { "Hangs.dll" }, decision.Skip);
         Assert.False(decision.SafeMode);
+        Assert.Equal("not ready; Hangs.dll started enabling and never finished, so relaunching with Hangs.dll quarantined", decision.Message);
     }
 
     [Fact]
