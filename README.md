@@ -131,7 +131,8 @@ the normal restart procedure to retry plugins, or let the next full game restart
 Set `child_startup_timeout_seconds: 0` to disable the watchdog.
 
 LocalAdmin saves the original file as `LabApi-<port>.yml.localadmin-original` and restores
-it at readiness, timeout or session exit. If LocalAdmin itself stops mid-launch, the next
+it on confirmed readiness or after the game exits. A timed-out vanilla child keeps the empty
+paths until it exits. If LocalAdmin itself stops mid-launch, the next
 start checks for this backup before resuming any deployment. Leave the configured LabAPI
 directory in place until recovery finishes. If the temporary file has changed beyond the
 loader's own serialization, LocalAdmin leaves both files for the operator. Inspect the

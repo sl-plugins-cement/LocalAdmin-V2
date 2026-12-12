@@ -1215,6 +1215,7 @@ public sealed partial class LocalAdmin : IDisposable, Policy.IRestartHost, IActi
             LogCleaner.Abort();
             Logger.EndLogging();
             TerminateGame(); // Forcefully terminating the process
+            RestoreLaunchConfig(afterTermination: true);
             _gameProcess?.Dispose();
 
             try

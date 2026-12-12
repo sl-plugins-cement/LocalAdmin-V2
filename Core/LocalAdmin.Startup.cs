@@ -101,7 +101,8 @@ public sealed partial class LocalAdmin
                     DisableExitActionSignals = true;
                     _exit = true;
                 }
-                RestoreLaunchConfig();
+                // A slow vanilla child might not have read LabAPI's paths yet.
+                if (ready) RestoreLaunchConfig();
             }
         }
         catch (OperationCanceledException) when (_startupStopped.IsCancellationRequested) { }
@@ -112,7 +113,6 @@ public sealed partial class LocalAdmin
                 if (_processClosing) return;
                 _watchingStartup = false;
                 ReportStartup("Could not observe game startup: " + ex.Message, ConsoleColor.Yellow);
-                RestoreLaunchConfig();
             }
         }
     }
@@ -126,14 +126,23 @@ public sealed partial class LocalAdmin
             Interlocked.Exchange(ref _vanillaRequested, 1);
         }
         _watchingStartup = false;
-        RestoreLaunchConfig();
     }
 
-    private void RestoreLaunchConfig()
+    private void RestoreLaunchConfig(bool afterTermination = false)
     {
-        if (!_vanilla)
+        if (!_vanilla || _launchConfig == null)
             return;
-        try { _launchConfig!.Restore(); }
+        try
+        {
+            // Kill() is asynchronous. If termination stalls the next session can recover the backup.
+            if (afterTermination && _gameProcess != null && !_gameProcess.WaitForExit(5000))
+            {
+                ReportStartup("Child still exiting. Retaining the LabAPI backup.", ConsoleColor.Yellow);
+                return;
+            }
+            _launchConfig.Restore();
+            _launchConfig = null;
+        }
         catch (Exception ex) { ReportStartup("Config restore failed: " + ex.Message, ConsoleColor.Red); }
     }
 }
