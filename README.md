@@ -104,6 +104,40 @@ scpsl-ctl localadmin restartwhen status
 
 Install the wrapper somewhere such as `/usr/local/bin/scpsl-ctl`, install the root-owned `client/scpsl-ctl.conf.example` as `/etc/default/scpsl-ctl`, and adjust the binary path, service user, port, pipe base, or lock settings there. The caller needs permission to run `flock` plus the configured LocalAdmin binary as the service user. The wrapper runs both `flock` and the client as that account, serializing canonical SSH invocations so their broadcast-based reply windows cannot overlap. Lock timeout exits with status `75`. Direct `LocalAdmin ctl` and the legacy PowerShell client do not take this wrapper lock, so do not run them concurrently with other command-channel clients. The old `client/la-send.ps1` remains supported for Windows and existing automation.
 
+## Startup recovery
+
+Startup recovery is off by default. To enable it, set the timeout in seconds and the absolute
+path to the LabAPI directory used by this port. The service user must be able to replace
+`LabApi-<port>.yml` in that directory. Run only one LocalAdmin instance per port.
+
+```text
+restart_on_crash: true
+child_startup_timeout_seconds: 25
+child_startup_labapi_root: /home/scpsl/.config/SCP Secret Laboratory/LabAPI
+```
+
+An ordinary launch must answer a quiet `players` request and have a UDP listener on the game
+port when the OS can report it. Zero players is healthy. The watchdog stops at readiness.
+Managed deployments and rollbacks keep their own verification and restart policy.
+
+If the child crashes before readiness or misses the deadline, LocalAdmin retries once with
+both LabAPI search lists empty. This uses the normal crash restart budget, so allow at least
+one restart with `--restartsLimit`. A vanilla timeout leaves the child running for inspection.
+The existing heartbeat and crash policies still apply. No plugin files are moved.
+
+Run `LocalAdmin ctl <port> localadmin health` with the command channel enabled to see the
+startup result. A vanilla launch lasts for one game process. Fix the plugin issue and use
+the normal restart procedure to retry plugins, or let the next full game restart do so.
+Set `child_startup_timeout_seconds: 0` to disable the watchdog.
+
+LocalAdmin saves the original file as `LabApi-<port>.yml.localadmin-original` and restores
+it at readiness, timeout or session exit. If LocalAdmin itself stops mid-launch, the next
+start checks for this backup before resuming any deployment. Leave the configured LabAPI
+directory in place until recovery finishes. If the temporary file has changed beyond the
+loader's own serialization, LocalAdmin leaves both files for the operator. Inspect the
+startup log, reconcile the two versions while the service is stopped and retain the desired
+configuration under the original filename before removing the backup.
+
 ## Restart when empty
 
 Enable the built-in restart-when-empty watchdog in the LocalAdmin config:
