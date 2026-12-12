@@ -27,6 +27,8 @@ public class Config
     public ushort RoundLogsCompressionThresholdDays = 14;
     public uint HeartbeatSpanMaxThreshold = 30;
     public uint HeartbeatRestartInSeconds = 11;
+    public ushort ChildStartupTimeoutSeconds;
+    public string ChildStartupLabApiRoot = string.Empty;
 
     public int LaToSlBufferSize = 25000;
     public int SlToLaBufferSize = 200000;
@@ -123,6 +125,11 @@ public class Config
 
         sb.Append("heartbeat_restart_in_seconds: ");
         sb.AppendLine(HeartbeatRestartInSeconds.ToString());
+
+        sb.Append("child_startup_timeout_seconds: ");
+        sb.AppendLine(ChildStartupTimeoutSeconds.ToString());
+        sb.Append("child_startup_labapi_root: ");
+        sb.AppendLine(ChildStartupLabApiRoot);
 
         sb.Append("la_to_sl_buffer_size: ");
         sb.AppendLine(LaToSlBufferSize.ToString());
@@ -272,6 +279,14 @@ public class Config
 
                 case "heartbeat_restart_in_seconds" when ushort.TryParse(sp[1], out var b):
                     cfg.HeartbeatRestartInSeconds = b;
+                    break;
+
+                case "child_startup_timeout_seconds" when ushort.TryParse(sp[1], out var b):
+                    cfg.ChildStartupTimeoutSeconds = b;
+                    break;
+
+                case "child_startup_labapi_root":
+                    cfg.ChildStartupLabApiRoot = sp[1].Trim();
                     break;
 
                 case "heartbeat_span_max_threshold" when ushort.TryParse(sp[1], out var b):
