@@ -31,6 +31,9 @@ internal static class PlayersReplyShape
 
         var lines = message.Trim().Split('\n');
         var headerLine = lines[0].TrimEnd('\r');
+        const string cyan = "<color=cyan>", close = "</color>";
+        if (headerLine.StartsWith(cyan, StringComparison.Ordinal) && headerLine.EndsWith(close, StringComparison.Ordinal))
+            headerLine = headerLine[cyan.Length..^close.Length];
         var match = PlayerCountTracker.PlayersListRegex.Match(headerLine);
         if (!match.Success ||
             !int.TryParse(match.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out count))
