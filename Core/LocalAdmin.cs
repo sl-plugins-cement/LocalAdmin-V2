@@ -31,7 +31,7 @@ namespace LocalAdmin.V2.Core;
     * Blue - normal SCPSL log
 */
 
-public sealed class LocalAdmin : IDisposable, Policy.IRestartHost, IActivationHost
+public sealed partial class LocalAdmin : IDisposable, Policy.IRestartHost, IActivationHost
 {
     public const string VersionString = "2.5.18";
     private const ushort DefaultPort = 7777;
@@ -583,6 +583,7 @@ public sealed class LocalAdmin : IDisposable, Policy.IRestartHost, IActivationHo
             // Fresh per-session player-count state, then arm the restart-when-empty watchdog.
             _playerProbe.ResetSession();
             _playerTracker.Reset();
+            RecoverInterruptedLaunch();
             // Managed activation is best-effort around the session: an unreadable store, a failed
             // write or a hook error is reported and the game still starts. An exception escaping
             // Start would dispose this session and kill the child it just launched.
@@ -614,6 +615,7 @@ public sealed class LocalAdmin : IDisposable, Policy.IRestartHost, IActivationHo
             if (activationResume is { NeedsRepair: true } repair)
                 ConsoleUtil.WriteLine($"Managed activation needs repair; starting the game anyway: {repair.Message}", ConsoleColor.Red);
 
+            PrepareStartupWatchdog(activationResume);
             StartSession();
             if (_activation != null)
             {
@@ -1124,6 +1126,8 @@ public sealed class LocalAdmin : IDisposable, Policy.IRestartHost, IActivationHo
             };
 
             _gameProcess!.EnableRaisingEvents = true;
+            if (_watchingStartup)
+                _ = WatchStartupAsync();
         }
         else
         {
@@ -1151,6 +1155,7 @@ public sealed class LocalAdmin : IDisposable, Policy.IRestartHost, IActivationHo
         CommandService.RegisterCommand(new RestartCommand());
         CommandService.RegisterCommand(new RestartWhenCommand());
         CommandService.RegisterCommand(new PlayerCountCommand());
+        CommandService.RegisterCommand(new HealthCommand());
         CommandService.RegisterCommand(new ForceRestartCommand());
         CommandService.RegisterCommand(new HelpCommand());
         CommandService.RegisterCommand(new LicenseCommand());
@@ -1198,6 +1203,7 @@ public sealed class LocalAdmin : IDisposable, Policy.IRestartHost, IActivationHo
 
             _exit = true;
             _processClosing = true;
+            StopStartupWatchdog();
 
             // Stop this session's restart-when-empty watchdog so it cannot act on the next
             // session (which resets the static _exit flag back to false).
