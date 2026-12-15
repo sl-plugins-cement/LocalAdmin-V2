@@ -8,5 +8,6 @@ LOCALADMIN_PIPE_BASE=LocalAdmin-Console
 
 # Serialize replies because the underlying compatibility protocol broadcasts console lines to
 # every active capture window. The lock is created/acquired as LOCALADMIN_USER by the wrapper.
+# Status reads (`ops <request id> status`) share a lock on <LOCALADMIN_LOCK_FILE>.status instead.
 LOCALADMIN_LOCK_FILE=/tmp/scpsl-localadmin-7777.ctl.lock
 LOCALADMIN_LOCK_TIMEOUT_SECONDS=20

@@ -32,10 +32,43 @@ if [ ! -x "$localadmin_bin" ]; then
     exit 127
 fi
 
+# True for a lone `ops <request id> status`, written the way scpsl-ops sends it.
+is_ops_status() {
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --quiet-ms|--timeout-ms|--connect-timeout-ms)
+                [ $# -ge 2 ] || return 1
+                shift 2
+                ;;
+            -*) return 1 ;;
+            *) break ;;
+        esac
+    done
+    case ${1-} in
+        raw|console|local|localadmin) shift ;;
+    esac
+    [ $# -eq 3 ] && [ "$1" = ops ] && [ "$3" = status ] && [ ${#2} -eq 36 ] || return 1
+    case $2 in
+        *[!0123456789abcdef-]*|*-*-*-*-*-*) return 1 ;;
+        ????????-????-????-????-????????????) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# Console lines reach every connected client, and most replies carry no id, so commands take the
+# exclusive lock and run one at a time. `ops <request id> status` prints only its echo and a reply
+# tagged with its request id, which the client reads by id: it holds a shared lock on its own file
+# instead, so a status read never waits for another command and never makes one wait.
+lock_mode=-x
+if is_ops_status "$@"; then
+    lock_mode=-s
+    localadmin_lock_file=$localadmin_lock_file.status
+fi
+
 run_client() {
     # Exit 75 distinguishes lock contention from LocalAdmin's own client exit codes. Run flock
     # as the service user so that account owns/opens the lock as well as the CurrentUserOnly pipe.
-    exec flock -E 75 -w "$localadmin_lock_timeout" "$localadmin_lock_file" \
+    exec flock "$lock_mode" -E 75 -w "$localadmin_lock_timeout" "$localadmin_lock_file" \
         "$localadmin_bin" ctl \
             --port "$localadmin_port" \
             --base-name "$localadmin_pipe_base" \
@@ -49,7 +82,7 @@ fi
 # PipeOptions.CurrentUserOnly deliberately requires the client to run as the service account.
 # -n makes automation fail clearly instead of hanging on a sudo password prompt.
 exec sudo -n -H -u "$localadmin_user" -- \
-    flock -E 75 -w "$localadmin_lock_timeout" "$localadmin_lock_file" \
+    flock "$lock_mode" -E 75 -w "$localadmin_lock_timeout" "$localadmin_lock_file" \
         "$localadmin_bin" ctl \
             --port "$localadmin_port" \
             --base-name "$localadmin_pipe_base" \

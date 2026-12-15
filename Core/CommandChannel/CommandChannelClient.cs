@@ -68,10 +68,29 @@ internal static class CommandChannelClient
         };
 
         var commands = options.Command.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var canonicalRequestIds = new HashSet<string>(StringComparer.Ordinal);
+        var ownRequestIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var command in commands)
+        {
+            if (OpsCommandLine.TryGetRequestId(command, out var canonicalId))
+            {
+                canonicalRequestIds.Add(canonicalId);
+                ownRequestIds.Add(canonicalId);
+            }
+            else if (OpsCommandLine.TryGetAnyRequestId(command, out var rawId))
+            {
+                ownRequestIds.Add(rawId);
+            }
+        }
+
+        // A lone ops command with a canonical request id is answered with one line that carries
+        // its request id. That reply completes it: it needs no echo barrier and no wait for quiet.
+        var completesOnReply = commands.Length == 1 && canonicalRequestIds.Count == 1;
+        var useBarrier = options.QuietMs == 0 && !completesOnReply;
         var barrier = "ctl-" + Guid.NewGuid().ToString("N");
         // One write queues the complete batch in order. The game's native echo is processed
         // after preceding console commands; it is a dispatch barrier, not gameplay readiness.
-        var payload = options.Command.TrimEnd() + (options.QuietMs == 0 ? "\necho " + barrier : "");
+        var payload = options.Command.TrimEnd() + (useBarrier ? "\necho " + barrier : "");
         await writer.WriteLineAsync(payload).ConfigureAwait(false);
 
         var echoMarker = ">>> " + commands[0];
@@ -85,8 +104,12 @@ internal static class CommandChannelClient
         while (overall.ElapsedMilliseconds < options.TimeoutMs)
         {
             var remainingOverall = options.TimeoutMs - (int)overall.ElapsedMilliseconds;
+            var remainingQuiet = options.QuietMs - (int)lastActivity.ElapsedMilliseconds;
+            if (anchored && options.QuietMs > 0 && remainingQuiet <= 0)
+                break;
+
             var readBudget = anchored && options.QuietMs > 0
-                ? Math.Min(remainingOverall, Math.Max(1, options.QuietMs - (int)lastActivity.ElapsedMilliseconds))
+                ? Math.Min(remainingOverall, remainingQuiet)
                 : remainingOverall;
 
             if (readBudget <= 0)
@@ -109,7 +132,27 @@ internal static class CommandChannelClient
             if (line == null)
                 break;
 
+            // Every client reads the same console stream, so ops commands other callers run
+            // alongside show up here too. Drop their echoes and replies before updating the
+            // quiet-window timer so concurrent status polling cannot extend unrelated captures.
+            if (OpsCommandLine.TryGetReplyRequestId(line, out var replyId))
+            {
+                if (!ownRequestIds.Contains(replyId))
+                    continue;
+
+                if (completesOnReply)
+                {
+                    output.WriteLine(line);
+                    return SuccessExitCode;
+                }
+            }
+            else if (OpsCommandLine.TryGetEchoRequestId(line, out var echoId) && !ownRequestIds.Contains(echoId))
+            {
+                continue;
+            }
+
             lastActivity.Restart();
+
             if (!anchored)
             {
                 if (string.Equals(line.Trim(), echoMarker, StringComparison.Ordinal))
@@ -124,7 +167,7 @@ internal static class CommandChannelClient
                 continue;
             }
 
-            if (options.QuietMs == 0 && line.TrimEnd().EndsWith("Echo response: " + barrier, StringComparison.Ordinal))
+            if (useBarrier && line.TrimEnd().EndsWith("Echo response: " + barrier, StringComparison.Ordinal))
                 return SuccessExitCode;
             if (line.Trim() == ">>> echo " + barrier || echoes.Contains(line.Trim()))
                 continue;
@@ -150,7 +193,9 @@ internal static class CommandChannelClient
 
         if (options.QuietMs == 0)
         {
-            error.WriteLine("Command completion barrier was not received; commands may have run. Do not resubmit mutations blindly. Use --quiet-ms for asynchronous output or commands without a running game.");
+            error.WriteLine(completesOnReply
+                ? "The reply to this ops request was not received; the command may have run. Do not resubmit mutations blindly."
+                : "Command completion barrier was not received; commands may have run. Do not resubmit mutations blindly. Use --quiet-ms for asynchronous output or commands without a running game.");
             return UnconfirmedDeliveryExitCode;
         }
 
