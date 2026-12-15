@@ -59,4 +59,24 @@ public sealed class OpsCommandLineTests
         Assert.False(OpsCommandLine.TryGetEchoRequestId("ops " + RequestId + " status", out _));
         Assert.False(OpsCommandLine.TryGetEchoRequestId(">>> players", out _));
     }
+
+    [Theory]
+    [InlineData("ops " + RequestId + " status", RequestId)]
+    [InlineData("ops invalid status", "invalid")]
+    [InlineData("ops 3F2B8C1E-5D4A-4E7B-9A10-6C2D8E4F0A11 status", "3F2B8C1E-5D4A-4E7B-9A10-6C2D8E4F0A11")]
+    [InlineData("ops", "")]
+    public void Reads_Raw_Request_Id_For_Any_Ops_Command(string command, string expected)
+    {
+        Assert.True(OpsCommandLine.TryGetAnyRequestId(command, out var requestId));
+        Assert.Equal(expected, requestId);
+    }
+
+    [Theory]
+    [InlineData("players")]
+    [InlineData("opsx " + RequestId + " status")]
+    [InlineData("echo ops invalid status")]
+    public void Non_Ops_Commands_Have_No_Raw_Request_Id(string command)
+    {
+        Assert.False(OpsCommandLine.TryGetAnyRequestId(command, out _));
+    }
 }

@@ -241,4 +241,80 @@ public sealed class CommandChannelClientIntegrationTests
         }
         finally { server.Stop(); }
     }
+
+    [Theory]
+    [InlineData("ops invalid status", "invalid")]
+    [InlineData("ops", "")]
+    public async Task Malformed_Ops_Request_Preserves_Its_Own_Error_Reply(string commandText, string expectedId)
+    {
+        var baseName = "LocalAdmin-Test-" + Guid.NewGuid().ToString("N");
+        var errorReply = "@@SCPSL_OPS_V1@@{\"protocol_version\":1,\"request_id\":\"" + expectedId +
+                         "\",\"operation\":\"status\",\"ok\":false,\"message\":\"The first argument must be a canonical request UUID.\"}";
+        CommandChannelServer? server = null;
+        server = new CommandChannelServer(baseName, 7777, command =>
+        {
+            server!.Broadcast(">>> " + command);
+            if (command.StartsWith("echo ctl-", StringComparison.Ordinal))
+            {
+                server.Broadcast("ECHO#Echo response: " + command.Substring(5));
+                return;
+            }
+
+            server.Broadcast(errorReply);
+        });
+        var output = new StringWriter();
+        var error = new StringWriter();
+        server.Start();
+        try
+        {
+            var result = await CommandChannelClient.SendAsync(new CommandChannelClientOptions(
+                7777, commandText, baseName, null, 2000, QuietMs: 0, TimeoutMs: 3000), output, error);
+            Assert.Equal(CommandChannelClient.SuccessExitCode, result);
+            Assert.Equal(errorReply + Environment.NewLine, output.ToString());
+            Assert.Equal(string.Empty, error.ToString());
+        }
+        finally { server.Stop(); }
+    }
+
+    [Fact]
+    public async Task Concurrent_Foreign_Status_Polling_Does_Not_Extend_Quiet_Window()
+    {
+        var baseName = "LocalAdmin-Test-" + Guid.NewGuid().ToString("N");
+        CommandChannelServer? server = null;
+        server = new CommandChannelServer(baseName, 7777, command =>
+        {
+            server!.Broadcast(">>> " + command);
+            server.Broadcast("List of players (6):");
+        });
+        var output = new StringWriter();
+        var error = new StringWriter();
+        server.Start();
+        using var polling = new System.Threading.CancellationTokenSource();
+        var pollingTask = Task.Run(async () =>
+        {
+            // Another caller polls ops status far more frequently than QuietMs (250 ms).
+            while (!polling.IsCancellationRequested)
+            {
+                server.Broadcast(">>> ops " + OtherRequestId + " status");
+                server.Broadcast(OpsReply(OtherRequestId));
+                await Task.Delay(25);
+            }
+        });
+        try
+        {
+            var watch = Stopwatch.StartNew();
+            var result = await CommandChannelClient.SendAsync(new CommandChannelClientOptions(
+                7777, "players", baseName, null, 2000, QuietMs: 250, TimeoutMs: 5000), output, error);
+            Assert.Equal(CommandChannelClient.SuccessExitCode, result);
+            Assert.True(watch.ElapsedMilliseconds < 1500, $"Quiet window was extended to {watch.ElapsedMilliseconds} ms by foreign status traffic");
+            Assert.Equal("List of players (6):" + Environment.NewLine, output.ToString());
+            Assert.Equal(string.Empty, error.ToString());
+        }
+        finally
+        {
+            polling.Cancel();
+            await pollingTask;
+            server.Stop();
+        }
+    }
 }

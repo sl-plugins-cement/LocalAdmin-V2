@@ -30,6 +30,22 @@ internal static class OpsCommandLine
         return true;
     }
 
+    /// <summary>
+    /// Reads the raw request id token from any <c>ops</c> command line, including malformed or
+    /// missing ids, matching the <c>request_id</c> field <see cref="OpsCommand.Execute"/> writes
+    /// in its error reply.
+    /// </summary>
+    internal static bool TryGetAnyRequestId(string command, out string requestId)
+    {
+        requestId = string.Empty;
+        var parts = command.Split((char[]?)null, 3, StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0 || !parts[0].Equals("ops", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        requestId = parts.Length >= 2 ? parts[1] : string.Empty;
+        return true;
+    }
+
     /// <summary>Reads the request id an <c>ops</c> reply line answers.</summary>
     internal static bool TryGetReplyRequestId(string line, out string requestId)
     {
