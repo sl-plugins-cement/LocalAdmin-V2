@@ -87,12 +87,14 @@ The LocalAdmin executable includes a native cross-platform client, so a Linux ho
 
 Client exit status describes transport/delivery, not the command's semantic result:
 
-- `0` - the ordered completion barrier was received (or the explicitly requested quiet window ended after the command echo). An RA command can still return a failure response; inspect the printed response.
+- `0` - the ordered completion barrier was received, the reply to an `ops` request arrived, or the explicitly requested quiet window ended after the command echo. An RA command can still return a failure response; inspect the printed response.
 - `2` - the client could not connect to the pipe.
 - `3` - command echo or completion was not observed before timeout; commands may have run, so inspect state before retrying mutations.
 - `64` - invalid client syntax.
 
 By default the client sends the command followed by a uniquely tagged native `echo`, returning when that echo replies. This confirms preceding console commands were dispatched, not that asynchronous gameplay finished. Agents own waits and readiness checks. Use `--quiet-ms 1500` before the command to collect delayed asynchronous output until silence, or when the game is not connected. `--quiet-ms 0` selects the default fast mode. For a burst, use `ctl <port> --commands-file <UTF-8 path>` (last option): 1–256 non-empty lines are sent in order in one write. Each command line is bounded to 65,536 characters, including any slash added by `ra`; the same bound applies at the named-pipe server. The client does not expose SCP:SL's internal RA boolean result as a process exit code.
+
+A lone `ops <request id> ...` command (the [managed activation](#managed-activation-supervision) protocol) is answered with one line that carries its request id, and that reply completes it: the client sends no echo barrier for it and returns without waiting out `--quiet-ms`, however busy the console is. Every client reads the same console stream, so the client also leaves the echoes and replies of `ops` commands that other callers run alongside out of a command's output.
 
 The pipe is intentionally same-user only. When LocalAdmin runs as a service account, the client must run as that account too. `client/scpsl-ctl` is a POSIX wrapper template that uses non-interactive `sudo` and provides concise SSH automation:
 
@@ -102,7 +104,7 @@ scpsl-ctl ra pm reload
 scpsl-ctl localadmin restartwhen status
 ```
 
-Install the wrapper somewhere such as `/usr/local/bin/scpsl-ctl`, install the root-owned `client/scpsl-ctl.conf.example` as `/etc/default/scpsl-ctl`, and adjust the binary path, service user, port, pipe base, or lock settings there. The caller needs permission to run `flock` plus the configured LocalAdmin binary as the service user. The wrapper runs both `flock` and the client as that account, serializing canonical SSH invocations so their broadcast-based reply windows cannot overlap. Lock timeout exits with status `75`. Direct `LocalAdmin ctl` and the legacy PowerShell client do not take this wrapper lock, so do not run them concurrently with other command-channel clients. The old `client/la-send.ps1` remains supported for Windows and existing automation.
+Install the wrapper somewhere such as `/usr/local/bin/scpsl-ctl`, install the root-owned `client/scpsl-ctl.conf.example` as `/etc/default/scpsl-ctl`, and adjust the binary path, service user, port, pipe base, or lock settings there. The caller needs permission to run `flock` plus the configured LocalAdmin binary as the service user. The wrapper runs both `flock` and the client as that account, serializing canonical SSH invocations so their broadcast-based reply windows cannot overlap. Lock timeout exits with status `75`. The exception is a lone `ops <request id> status` passed as separate arguments: it prints only its echo and its tagged reply, so the wrapper gives it a shared lock on `<lock file>.status` instead, and a status read neither waits for other commands nor delays them. Direct `LocalAdmin ctl` and the legacy PowerShell client do not take this wrapper lock, so do not run them concurrently with other command-channel clients. The old `client/la-send.ps1` remains supported for Windows and existing automation.
 
 ## Startup recovery
 
