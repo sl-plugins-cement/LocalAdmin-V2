@@ -14,11 +14,14 @@ namespace LocalAdmin.V2.Core.CommandChannel;
 /// </summary>
 internal static class OpsCommandLine
 {
-    /// <summary>Reads the request id of an <c>ops</c> command line.</summary>
+    /// <summary>
+    /// Reads the canonical request id of an <c>ops</c> command line using the same single-space
+    /// tokenization as <see cref="LocalAdmin"/>'s command dispatcher.
+    /// </summary>
     internal static bool TryGetRequestId(string command, out string requestId)
     {
         requestId = string.Empty;
-        var parts = command.Split((char[]?)null, 3, StringSplitOptions.RemoveEmptyEntries);
+        var parts = command.Split(' ');
         if (parts.Length < 2 || !parts[0].Equals("ops", StringComparison.OrdinalIgnoreCase))
             return false;
 
@@ -31,14 +34,14 @@ internal static class OpsCommandLine
     }
 
     /// <summary>
-    /// Reads the raw request id token from any <c>ops</c> command line, including malformed or
-    /// missing ids, matching the <c>request_id</c> field <see cref="OpsCommand.Execute"/> writes
-    /// in its error reply.
+    /// Reads the raw request id token from any <c>ops</c> command line, including malformed,
+    /// empty (extra space), or missing ids, matching the <c>request_id</c> field
+    /// <see cref="OpsCommand.Execute"/> writes in its error reply.
     /// </summary>
     internal static bool TryGetAnyRequestId(string command, out string requestId)
     {
         requestId = string.Empty;
-        var parts = command.Split((char[]?)null, 3, StringSplitOptions.RemoveEmptyEntries);
+        var parts = command.Split(' ');
         if (parts.Length == 0 || !parts[0].Equals("ops", StringComparison.OrdinalIgnoreCase))
             return false;
 

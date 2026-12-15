@@ -10,7 +10,7 @@ public sealed class OpsCommandLineTests
     [Theory]
     [InlineData("ops " + RequestId + " status")]
     [InlineData("OPS " + RequestId + " arm 5c0f0e9a-7f6e-4d3c-8b2a-1a0f9e8d7c6b")]
-    [InlineData("  ops   " + RequestId + "   probe ")]
+    [InlineData("ops " + RequestId + " probe")]
     [InlineData("ops " + RequestId)]
     public void Reads_The_Request_Id_Of_An_Ops_Command(string command)
     {
@@ -22,6 +22,7 @@ public sealed class OpsCommandLineTests
     [InlineData("players")]
     [InlineData("ops")]
     [InlineData("ops status")]
+    [InlineData("ops  " + RequestId + " status")]
     [InlineData("opsx " + RequestId + " status")]
     [InlineData("ops 3F2B8C1E-5D4A-4E7B-9A10-6C2D8E4F0A11 status")]
     [InlineData("ops {" + RequestId + "} status")]
@@ -63,6 +64,7 @@ public sealed class OpsCommandLineTests
     [Theory]
     [InlineData("ops " + RequestId + " status", RequestId)]
     [InlineData("ops invalid status", "invalid")]
+    [InlineData("ops  " + RequestId + " status", "")]
     [InlineData("ops 3F2B8C1E-5D4A-4E7B-9A10-6C2D8E4F0A11 status", "3F2B8C1E-5D4A-4E7B-9A10-6C2D8E4F0A11")]
     [InlineData("ops", "")]
     public void Reads_Raw_Request_Id_For_Any_Ops_Command(string command, string expected)
