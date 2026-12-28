@@ -615,6 +615,7 @@ public sealed partial class LocalAdmin : IDisposable, Policy.IRestartHost, IActi
             if (activationResume is { NeedsRepair: true } repair)
                 ConsoleUtil.WriteLine($"Managed activation needs repair; starting the game anyway: {repair.Message}", ConsoleColor.Red);
 
+            _deployment = !StartupWatchdog.OwnsLaunch(activationResume);
             PrepareStartupWatchdog(activationResume);
             StartSession();
             if (_activation != null)
@@ -1026,6 +1027,9 @@ public sealed partial class LocalAdmin : IDisposable, Policy.IRestartHost, IActi
             _gameProcess = Process.Start(startInfo);
 
             _processId = _gameProcess!.Id;
+            _healthPid = _processId.Value;
+            _healthStarted = NowMs;
+            Feed?.Observe(SampleHealth);
             SetTerminalTitle();
 
             ConsoleUtil.WriteLine("Game process started with PID: " + _processId, ConsoleColor.DarkGreen);
@@ -1074,6 +1078,7 @@ public sealed partial class LocalAdmin : IDisposable, Policy.IRestartHost, IActi
 
                 try
                 {
+                    ReportExit(ExitAction == ShutdownAction.Crash ? "crash" : "planned");
                     // Only an unplanned exit is readiness evidence. A shutdown or restart chosen by an
                     // operator or by the game keeps its action; the activation resumes next session.
                     if (ExitAction == ShutdownAction.Crash &&
@@ -1203,6 +1208,7 @@ public sealed partial class LocalAdmin : IDisposable, Policy.IRestartHost, IActi
 
             _exit = true;
             _processClosing = true;
+            ReportExit("planned");
             StopStartupWatchdog();
 
             // Stop this session's restart-when-empty watchdog so it cannot act on the next
@@ -1523,7 +1529,7 @@ public sealed partial class LocalAdmin : IDisposable, Policy.IRestartHost, IActi
     /// complete. This keeps the same restart-storm guard bypass semantics as
     /// <see cref="RequestScheduledRestart"/>.
     /// </summary>
-    internal bool ForceScheduledRestart(string reason)
+    internal bool ForceScheduledRestart(string reason, bool rollback = false)
     {
         lock (this)
         {
@@ -1536,6 +1542,7 @@ public sealed partial class LocalAdmin : IDisposable, Policy.IRestartHost, IActi
             DisableExitActionSignals = true;
             ExitAction = ShutdownAction.Restart;
 
+            if (rollback) ReportExit("rollback");
             ConsoleUtil.WriteLine($"Scheduled restart fallback forcing game process termination ({reason}).", ConsoleColor.Yellow);
         }
 
@@ -1573,6 +1580,7 @@ public sealed partial class LocalAdmin : IDisposable, Policy.IRestartHost, IActi
             {
                 DisableExitActionSignals = true;
                 ExitAction = ShutdownAction.Crash;
+                ReportExit("watchdog");
             }
 
             _exit = true;
@@ -1662,7 +1670,7 @@ public sealed partial class LocalAdmin : IDisposable, Policy.IRestartHost, IActi
 
     bool? IActivationHost.IsGameUdpPortBound(out string? unavailableReason) => IsGameUdpPortBound(out unavailableReason);
 
-    void IActivationHost.ForceActivationSessionRestart(string reason) => ForceScheduledRestart(reason);
+    void IActivationHost.ForceActivationSessionRestart(string reason) => ForceScheduledRestart(reason, rollback: true);
 
     // A failed read is reported as unobservable, never as "not bound": readiness must not treat a
     // broken observer as evidence against a healthy game.
@@ -1732,6 +1740,7 @@ public sealed partial class LocalAdmin : IDisposable, Policy.IRestartHost, IActi
 
     internal void HandleHeartbeat()
     {
+        if (Feed != null) Interlocked.Exchange(ref _lastBeat, NowMs);
         switch (CurrentHeartbeatStatus)
         {
             case HeartbeatStatus.Disabled when EnableGameHeartbeat:

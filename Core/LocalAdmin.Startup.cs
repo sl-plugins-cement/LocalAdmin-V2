@@ -97,6 +97,7 @@ public sealed partial class LocalAdmin
                     // Charge this against the normal crash budget. Never bypass
                     // --restartsLimit or commit a pending deployment on timeout.
                     ReportStartup($"Not ready within {timeout.TotalSeconds}s. Retrying once in vanilla.", ConsoleColor.Red);
+                    ReportExit("startup");
                     Interlocked.Exchange(ref _vanillaRequested, 1);
                     DisableExitActionSignals = true;
                     _exit = true;
