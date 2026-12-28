@@ -3,6 +3,26 @@ Second version of LocalAdmin, tool for hosting dedicated servers for SCP: Secret
 
 This version is compatible with game version 9.0.0 and newer. Compatible both with Windows and Linux x64.
 
+## Optional local health feed
+
+Set `LA_HEALTH_FILE` to an absolute path in a runtime directory writable only by the service,
+one path per LocalAdmin process. Leave it unset to disable the publisher. The file contains
+no player identities or credentials. Linux readers can read the file if they can traverse
+its directory. Use a private tmpfs directory and a trusted parent.
+
+A background task replaces the snapshot once per second. The first line is
+`v1 port childPid startedMs lastHeartbeatMs phase sampledMs`. Times are UTC Unix milliseconds.
+A zero heartbeat means no active heartbeat. Phases are `normal`, `deployment` (a managed
+launch), `planned`, `exited` and `vanilla`. The following lines contain the latest 16
+child exits as `atMs pid cause`. Causes are `planned`, `crash`, `startup`, `rollback` and
+`watchdog`. A queued restart alone leaves monitoring active.
+
+LocalAdmin publishes a final snapshot before it exits and waits at most 500 ms for it. A stop
+signal marks the exit as `planned`. Under systemd set `RuntimeDirectoryPreserve=yes` so the
+snapshot outlives the service. The queue drops its oldest item on overflow. Files can be missing
+or late, for example after a forced kill, so readers must check freshness. The feed has no input
+channel and cannot request recovery.
+
 # Syntax
 Windows: `LocalAdmin.exe [port] [arguments] [-- arguments passthrough]`
 
