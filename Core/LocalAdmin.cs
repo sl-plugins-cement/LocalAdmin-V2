@@ -1255,6 +1255,7 @@ public sealed partial class LocalAdmin : IDisposable, Policy.IRestartHost, IActi
 
             // Real process termination (not a restart): tear down the process-wide channel.
             StopCommandChannel();
+            Feed?.FlushBeforeExit();
 
             if (waitForKey && ExitAction != ShutdownAction.SilentShutdown)
             {
@@ -1328,6 +1329,7 @@ public sealed partial class LocalAdmin : IDisposable, Policy.IRestartHost, IActi
 
     internal static void HandleExitSignal()
     {
+        _stopRequested = true;
         Console.WriteLine("exit");
         InputQueue.Enqueue("exit");
     }

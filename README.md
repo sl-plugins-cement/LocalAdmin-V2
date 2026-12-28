@@ -17,9 +17,11 @@ launch), `planned`, `exited` and `vanilla`. The following lines contain the late
 child exits as `atMs pid cause`. Causes are `planned`, `crash`, `startup`, `rollback` and
 `watchdog`. A queued restart alone leaves monitoring active.
 
-The queue drops its oldest item on overflow. Missing files, delayed publication and a
-LocalAdmin process exiting before a flush are possible. Readers must check freshness.
-The feed has no input channel and cannot request recovery or delay shutdown.
+LocalAdmin publishes a final snapshot before it exits and waits at most 500 ms for it. A stop
+signal marks the exit as `planned`. Under systemd set `RuntimeDirectoryPreserve=yes` so the
+snapshot outlives the service. The queue drops its oldest item on overflow. Files can be missing
+or late, for example after a forced kill, so readers must check freshness. The feed has no input
+channel and cannot request recovery.
 
 # Syntax
 Windows: `LocalAdmin.exe [port] [arguments] [-- arguments passthrough]`
